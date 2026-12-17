@@ -1,0 +1,18 @@
+--- a/kernel/vm.cpp
++++ b/kernel/vm.cpp
+@@ -334,6 +334,15 @@
+     }
+   } else {
+     r = search(h, pref_hi);
++  }
++  // For default-range requests (hint == kAllocHint), search [kGuestLo, kAllocHint) before
++  // spilling above kDefaultRangeEnd: [kGuestLo, kAllocHint) lies inside [kGuestLo, kDefaultRangeEnd)
++  // and keeps map_anon() from failing with KERN_NO_SPACE (or do_mmap() from invading
++  // vm.malloc_ranges / memobj remote slots at 0x400000000..0x500000000) once [kAllocHint,
++  // kDefaultRangeEnd) fragments in large apps.
++  if (r == UINT64_MAX && hint == kAllocHint && h) {
++    uint64_t lo_hi = h + n < pref_hi ? h + n : pref_hi;
++    r = search(0, lo_hi);
+   }
+   if (r == UINT64_MAX && pref_hi < top) r = search(pref_hi, top);
+   if (r == UINT64_MAX && h) r = search(0, h + n < top ? h + n : top);

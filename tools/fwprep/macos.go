@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -31,7 +30,7 @@ func isMacTree(dt *dtNode) bool {
 func macVolumeUUID(bsd string) string {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte("macos-" + bsd))
-	return fmt.Sprintf("DAC0%08X-0000-4000-8000-000000000001", h.Sum32()%0xFFFFFFFF)
+	return fmt.Sprintf("%08X-DAC0-4000-8000-000000000001", h.Sum32()%0xFFFFFFFF)
 }
 
 // buildMacRegistry builds the IOKit registry for an Apple Silicon Mac firmware.
@@ -189,31 +188,38 @@ func buildMacRegistry(dt *dtNode) *regNode {
 		"System": 0x1, "User": 0x2, "Recovery": 0x4, "VM": 0x8, "Preboot": 0x10,
 		"Installer": 0x20, "Data": 0x40, "Update": 0xC0, "xART": 0x100, "Hardware": 0x140,
 	}
+	// Device numbers must be unique across both containers and their snapshots.
+	nextMinor := vNum(3)
+	device := func(bsd string) vDict {
+		props := vDict{{"BSD Name", vStr(bsd)}, {"BSD Major", vNum(1)}, {"BSD Minor", nextMinor}}
+		nextMinor++
+		return props
+	}
 	volume := func(bsd, role, name string, writable, sealed bool, snapshot string) *regNode {
-		parts := strings.Split(bsd, "s")
-		minor, _ := strconv.Atoi(parts[len(parts)-1])
 		sealedStr := "No"
 		if sealed {
 			sealedStr = "Yes"
 		}
-		props := vDict{
-			{"BSD Name", vStr(bsd)}, {"RoleValue", vNum(roleValues[role])},
-			{"BSD Major", vNum(1)}, {"BSD Minor", vNum(uint64(minor + 3))},
+		props := append(device(bsd), vDict{
+			{"RoleValue", vNum(roleValues[role])},
 			{"Role", strs(role)}, {"FullName", vStr(name)}, {"UUID", vStr(macVolumeUUID(bsd))},
 			{"Content", vStr(apfsContent)}, {"Writable", vBool(writable)}, {"Sealed", vStr(sealedStr)},
-			{"Whole", vBool(false)}, {"Leaf", vBool(true)}, {"Removable", vBool(false)},
-			{"Ejectable", vBool(false)}, {"Encrypted", vBool(false)}, {"Size", vNum(64 << 30)},
-			{"Preferred Block Size", vNum(4096)}, {"Open", vBool(true)}, {"Status", vStr("Online")},
+			{"Whole", vBool(false)}, {"Leaf", vBool(true)},
+			{"Encrypted", vBool(false)}, {"Size", vNum(64 << 30)},
+			{"Open", vBool(true)}, {"Status", vStr("Online")},
+		}...)
+		if role == "System" || role == "Data" {
+			props.set("VolGroupUUID", vStr(macVolumeUUID("disk0s1-group")))
 		}
 		var kids []*regNode
 		if snapshot != "" {
 			kids = append(kids, &regNode{
 				name: snapshot, class: "AppleAPFSSnapshot",
 				chain: cat(media, "AppleAPFSSnapshot"), planes: 1, id: id.take(),
-				props: vDict{
-					{"BSD Name", vStr(bsd + "s1")}, {"Role", strs(role)},
-					{"Content", vStr(apfsContent)}, {"Writable", vBool(false)},
-				},
+				props: append(device(bsd+"s1"), vDict{
+					{"Role", strs(role)}, {"Content", vStr(apfsContent)}, {"Writable", vBool(false)},
+					{"Whole", vBool(false)}, {"Leaf", vBool(true)}, {"Size", vNum(64 << 30)},
+				}...),
 			})
 		}
 		return &regNode{
@@ -258,8 +264,10 @@ func buildMacRegistry(dt *dtNode) *regNode {
 	physical := &regNode{
 		name: "APPLE SSD", class: "IOMedia", chain: media, planes: 1, id: id.take(),
 		props: vDict{
-			{"BSD Name", vStr("disk0")}, {"Whole", vBool(true)}, {"Size", vNum(128 << 30)},
-			{"BSD Major", vNum(1)}, {"BSD Minor", vNum(0)}, {"Preferred Block Size", vNum(4096)},
+			// This is a directory-backed volume hierarchy. There is no whole
+			// raw disk for Disk Arbitration to probe or offer to initialize.
+			{"BSD Name", vStr("disk0")}, {"Whole", vBool(false)}, {"Size", vNum(128 << 30)},
+			{"BSD Major", vNum(1)}, {"BSD Minor", vNum(0)},
 			{"Content", vStr("GUID_partition_scheme")},
 		},
 		children: []*regNode{
@@ -269,7 +277,7 @@ func buildMacRegistry(dt *dtNode) *regNode {
 					{"BSD Name", vStr("disk0s1")},
 					{"Content", vStr(strings.Replace(apfsContent, "41504653", "7C3457EF", 1))},
 					{"Content Hint", vStr(strings.Replace(apfsContent, "41504653", "7C3457EF", 1))},
-					{"BSD Major", vNum(1)}, {"BSD Minor", vNum(1)}, {"Preferred Block Size", vNum(4096)},
+					{"BSD Major", vNum(1)}, {"BSD Minor", vNum(1)},
 					{"Whole", vBool(false)}, {"Size", vNum(128 << 30)},
 				},
 				children: []*regNode{container},
@@ -280,14 +288,43 @@ func buildMacRegistry(dt *dtNode) *regNode {
 					{"BSD Name", vStr("disk0s2")},
 					{"Content", vStr(iscGUID)},
 					{"Content Hint", vStr(iscGUID)},
-					{"BSD Major", vNum(1)}, {"BSD Minor", vNum(2)}, {"Preferred Block Size", vNum(4096)},
+					{"BSD Major", vNum(1)}, {"BSD Minor", vNum(2)},
 					{"Whole", vBool(false)}, {"Size", vNum(512 << 20)},
 				},
 				children: []*regNode{iscContainer},
 			},
 		},
 	}
-	services = append(services, physical)
+	// The IOMedia properties and IOBlockStorageDevice ancestry are queried by
+	// Disk Arbitration when it publishes disk descriptions. Key names follow
+	// the macOS IOKit headers and the IOService plane of an internal SSD.
+	var configureMedia func(*regNode)
+	configureMedia = func(n *regNode) {
+		if _, i := n.props.get("BSD Major"); i >= 0 {
+			n.props.set("BSD Unit", vNum(0))
+			n.props.set("Preferred Block Size", vNum(4096))
+			n.props.set("Ejectable", vBool(false))
+			n.props.set("Removable", vBool(false))
+			if n.class == "IOMedia" {
+				n.props.set("Leaf", vBool(false))
+				n.props.set("Writable", vBool(true))
+			}
+		}
+		for _, child := range n.children {
+			configureMedia(child)
+		}
+	}
+	configureMedia(physical)
+	services = append(services, &regNode{
+		name: "BlockStorage", class: "IOBlockStorageDevice", planes: 1, id: id.take(),
+		chain: []string{"IOBlockStorageDevice", "IOService", "IORegistryEntry", "OSObject"},
+		props: vDict{
+			{"Protocol Characteristics", vDict{{"Physical Interconnect", vStr("Virtual Interface")}, {"Physical Interconnect Location", vStr("Internal")}}},
+			{"Device Characteristics", vDict{{"Medium Type", vStr("Solid State")}}},
+			{"IOMediaIcon", vDict{{"CFBundleIdentifier", vStr("com.apple.iokit.IOStorageFamily")}, {"IOBundleResourceFile", vStr("Internal.icns")}}},
+		},
+		children: []*regNode{physical},
+	})
 
 	// HID services: desktop keyboard (0x01/0x06), trackpad pointer (0x01/0x02), consumer buttons (0x0C/0x01).
 	services = append(services,

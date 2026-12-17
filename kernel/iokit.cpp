@@ -977,7 +977,7 @@ void size_disk() {
   statfs(hp, &hs);
   const uint64_t size = static_cast<uint64_t>(hs.f_blocks) * hs.f_bsize;
   for (auto& n : g_nodes) {
-    if (n.cls != "IOMedia" && n.cls != "AppleAPFSVolume") continue;
+    if (n.cls != "IOMedia" && n.cls != "AppleAPFSVolume" && n.cls != "AppleAPFSSnapshot") continue;
     for (auto& kv : n.props.dict)
       if (kv.first == "Size") kv.second.num = size;
   }
@@ -3356,7 +3356,14 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (rq.id == 2833 || rq.id == 2806) {
         uint32_t options = rd.u32();
         int start = rq.id == 2806 ? (bit == 2 ? g_dt_root : 0) : node;
-        if (start >= 0) {
+        // IOKitLib.h: kIORegistryIterateParents (2) reverses the traversal.
+        // The registry here is a tree with at most one parent in each plane.
+        if (start >= 0 && rq.id == 2833 && (options & 2)) {
+          for (int c = g_nodes[start].parent; c >= 0 && (g_nodes[c].planes & bit); c = g_nodes[c].parent) {
+            items.push_back(c);
+            if (!(options & 1)) break;
+          }
+        } else if (start >= 0) {
           std::vector<int> stack = children_in(start, bit);
           while (!stack.empty()) {
             int c = stack.front();

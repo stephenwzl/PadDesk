@@ -401,6 +401,60 @@ func TestMacChosenSysCfgAndHousingColor(t *testing.T) {
 	}
 }
 
+func TestMacDiskMedia(t *testing.T) {
+	dt, err := parseDT(tinyMacTree())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[value]value)
+	volumes := make(map[value]vDict)
+	var visit func(*regNode, bool)
+	visit = func(n *regNode, hasStorage bool) {
+		if n.class == "IOBlockStorageDevice" {
+			_, idx := n.props.get("IOMediaIcon")
+			hasStorage = idx >= 0
+		}
+		if slices.Contains(n.chain, "IOMedia") {
+			if !hasStorage {
+				t.Errorf("%s: missing storage parent or media icon", n.name)
+			}
+			for _, key := range []string{"BSD Name", "BSD Major", "BSD Minor", "BSD Unit", "Content",
+				"Preferred Block Size", "Size", "Removable", "Ejectable", "Whole", "Leaf", "Writable"} {
+				if _, idx := n.props.get(key); idx < 0 {
+					t.Errorf("%s: missing %s", n.name, key)
+				}
+			}
+			name, _ := n.props.get("BSD Name")
+			if name == vStr("disk0") {
+				if whole, _ := n.props.get("Whole"); whole != vBool(false) {
+					t.Error("the directory-backed root must not offer a raw disk to initialize")
+				}
+			}
+			minor, _ := n.props.get("BSD Minor")
+			if prev, ok := seen[minor]; ok {
+				t.Errorf("%v and %v share minor %v", prev, name, minor)
+			}
+			seen[minor] = name
+			volumes[name] = n.props
+			if n.class == "AppleAPFSVolume" {
+				uuid, _ := n.props.get("UUID")
+				if s, ok := uuid.(vStr); !ok || len(s) != 36 || s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
+					t.Errorf("%v: invalid UUID %v", name, uuid)
+				}
+			}
+		}
+		for _, child := range n.children {
+			visit(child, hasStorage)
+		}
+	}
+	visit(buildMacRegistry(dt), false)
+	system, _ := volumes[vStr("disk0s1s1")].get("VolGroupUUID")
+	data, _ := volumes[vStr("disk0s1s2")].get("VolGroupUUID")
+	if system == nil || system != data {
+		t.Errorf("System and Data volume groups: %v, %v", system, data)
+	}
+}
+
 func TestMacTouchRegistry(t *testing.T) {
 	dt, err := parseDT(tinyMacTree())
 	if err != nil {

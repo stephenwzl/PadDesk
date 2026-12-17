@@ -1,0 +1,36 @@
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -924,7 +924,7 @@
+   statfs(hp, &hs);
+   const uint64_t size = static_cast<uint64_t>(hs.f_blocks) * hs.f_bsize;
+   for (auto& n : g_nodes) {
+-    if (n.cls != "IOMedia") continue;
++    if (n.cls != "IOMedia" && n.cls != "AppleAPFSVolume" && n.cls != "AppleAPFSSnapshot") continue;
+     for (auto& kv : n.props.dict)
+       if (kv.first == "Size") kv.second.num = size;
+   }
+@@ -3158,7 +3158,14 @@
+       if (rq.id == 2833 || rq.id == 2806) {
+         uint32_t options = rd.u32();
+         int start = rq.id == 2806 ? (bit == 2 ? g_dt_root : 0) : node;
+-        if (start >= 0) {
++        // IOKitLib.h: kIORegistryIterateParents (2) reverses the traversal.
++        // The registry here is a tree with at most one parent in each plane.
++        if (start >= 0 && rq.id == 2833 && (options & 2)) {
++          for (int c = g_nodes[start].parent; c >= 0 && (g_nodes[c].planes & bit); c = g_nodes[c].parent) {
++            items.push_back(c);
++            if (!(options & 1)) break;
++          }
++        } else if (start >= 0) {
+           std::vector<int> stack = children_in(start, bit);
+           while (!stack.empty()) {
+             int c = stack.front();
+--- a/kernel/bsd_fs.cpp
++++ b/kernel/bsd_fs.cpp
+@@ -78,5 +78,5 @@
+     {"/dev", "devfs", "devfs", 0x1000 | 0x100000, 0x2000002},
+     {"/System/Volumes/Data", "apfs", "/dev/disk0s1s2", 0x8 | 0x10 | 0x1000 | 0x8000 | 0x100000 | 0x800000, 0x1000002},
+     {"/System/Volumes/Preboot", "apfs", "/dev/disk0s1s3", 0x8 | 0x10 | 0x1000 | 0x8000 | 0x100000 | 0x800000, 0x1000003},
+-    {"/System/Cryptexes/OS", "apfs", "/dev/disk2s1", 0x1 | 0x8 | 0x10 | 0x1000 | 0x8000 | 0x100000, 0x1000004},
++    {"/System/Cryptexes/OS", "apfs", "/dev/disk0s1s3", 0x1 | 0x8 | 0x10 | 0x1000 | 0x8000 | 0x100000, 0x1000004},
+ };
