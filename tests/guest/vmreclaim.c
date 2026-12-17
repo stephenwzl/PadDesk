@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <mach/mach.h>
 #include <mach/ndr.h>
+#include <stddef.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -119,6 +120,19 @@ static kern_return_t reclaim_alloc(mach_port_t target, uint32_t len, uint32_t ma
   return m.rep.ret;
 }
 
+// The macOS 27.2.1 malloc client checks the entire success reply. A reply
+// ending after the byte count can appear to succeed to a raw mach_msg caller.
+static kern_return_t read_bytes_reply(const bytes_rep_t* rep, uint64_t* bytes) {
+  if (rep->ret != KERN_SUCCESS) return rep->ret;
+  if (rep->h.msgh_size != offsetof(bytes_rep_t, trailer) || !rep->timestamp) {
+    printf("reclaim reply %d: size=%u expected=%zu, missing timestamp\n", rep->h.msgh_id,
+           rep->h.msgh_size, offsetof(bytes_rep_t, trailer));
+    return MIG_TYPE_ERROR;
+  }
+  *bytes = rep->bytes_reclaimed;
+  return KERN_SUCCESS;
+}
+
 static kern_return_t reclaim_flush(mach_port_t target, uint32_t n, uint64_t* bytes) {
   union {
     u32_req_t req;
@@ -129,8 +143,7 @@ static kern_return_t reclaim_flush(mach_port_t target, uint32_t n, uint64_t* byt
   m.req.count = n;
   kern_return_t kr = mig_call(&m.req.h, sizeof m.req, &m.rep.h, sizeof m.rep, target, 4823);
   if (kr != KERN_SUCCESS) return kr;
-  if (m.rep.ret == KERN_SUCCESS) *bytes = m.rep.bytes_reclaimed;
-  return m.rep.ret;
+  return read_bytes_reply(&m.rep, bytes);
 }
 
 static kern_return_t reclaim_resize(mach_port_t target, uint32_t new_len, uint64_t* bytes) {
@@ -143,8 +156,7 @@ static kern_return_t reclaim_resize(mach_port_t target, uint32_t new_len, uint64
   m.req.count = new_len;
   kern_return_t kr = mig_call(&m.req.h, sizeof m.req, &m.rep.h, sizeof m.rep, target, 4826);
   if (kr != KERN_SUCCESS) return kr;
-  if (m.rep.ret == KERN_SUCCESS) *bytes = m.rep.bytes_reclaimed;
-  return m.rep.ret;
+  return read_bytes_reply(&m.rep, bytes);
 }
 
 static kern_return_t reclaim_query(mach_port_t target, uint64_t* addr, uint64_t* size) {
@@ -289,9 +301,10 @@ int main(void) {
     bad += !ok;
   }
 
-  // Remote query via task_read_for_pid reports the forked child's inherited ring immediately
-  // after fork() returns, without waiting for any child-side synchronization.
+  // Root can query the child's inherited ring immediately after fork. The
+  // non-root desktop user can only acquire a task-read port for itself.
   {
+    int privileged = geteuid() == 0;
     int done[2];
     int ok = 0;
     if (pipe(done) == 0) {
@@ -308,7 +321,10 @@ int main(void) {
       if (child > 0) {
         mach_port_name_t child_read = MACH_PORT_NULL;
         uint64_t c_addr = 0, c_size = 0;
-        if (call_task_read_for_pid(self, child, &child_read) == 0 && child_read != MACH_PORT_NULL) {
+        int result = call_task_read_for_pid(self, child, &child_read);
+        if (!privileged) {
+          ok = result == -1 && errno == EPERM && child_read == MACH_PORT_NULL;
+        } else if (result == 0 && child_read != MACH_PORT_NULL) {
           kr = reclaim_query(child_read, &c_addr, &c_size);
           ok = (kr == KERN_SUCCESS && c_addr == q_addr && c_size == q_size && c_addr != 0);
           mach_port_deallocate(self, child_read);
@@ -320,7 +336,7 @@ int main(void) {
         close(done[1]);
       }
     }
-    printf("remote query (task_read_for_pid): %s\n", ok ? "ok" : "FAIL");
+    printf("remote query (task_read_for_pid%s): %s\n", privileged ? "" : ", denied", ok ? "ok" : "FAIL");
     bad += !ok;
   }
 

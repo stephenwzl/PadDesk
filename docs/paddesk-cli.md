@@ -29,6 +29,38 @@ tokens and account files private. Re-run the checks below when changing the
 CLI or kernel version. Keep approvals in place and review every request for
 access beyond the workspace.
 
+## Build 17 — device-code sign-in
+
+On macOS 27.2.1, Codex CLI 0.172.0 reached the sign-in choices but
+exited on SIGTRAP during device authorization. Three runs stopped at the
+same libmalloc assertion, `err == VM_RECLAIM_SUCCESS`. The deferred VM
+reclamation flush (Mach message 4823) returned a 44-byte success reply.
+The client expects 52 bytes including a timestamp. The guest probe on
+build 16 reproduced `MIG_TYPE_ERROR` (-300) and a zero accounting timestamp.
+
+The [VM overlay](../tools/paddesk/vm-reclaim.patch) brings the 27.2.1
+reclaim interface from [iDroid f3c5dd0](https://github.com/tiann/iDroid/tree/f3c5dd0/kernel)
+to PadDesk's pinned v0.9 kernel. It aligns the ring indices and entries,
+returns absolute time from allocation, flush and resize, and supplies
+the accounting trap's third argument. Reclamation still runs on flush
+and resize.
+
+Build the [probe](../tests/guest/vmreclaim.c) and transfer it to the
+running debug installation. Run `/tmp/pdreclaim` in the guest Terminal.
+
+```sh
+xcrun clang -arch arm64 -O2 -Wall -Wextra -Werror tests/guest/vmreclaim.c -o build/pdreclaim
+adb shell -T 'run-as dev.paddesk.app sh -c "cd files/mac/root/private/tmp && cat > pdreclaim && chmod 755 pdreclaim"' < build/pdreclaim
+```
+
+The desktop user already has a ring from libmalloc. In this case the
+probe checks the flush reply's size and timestamp, duplicate allocation,
+accounting, cross-process access denial and invalid inputs. A privileged
+guest can also check the ring inherited by a child. Build 17 passed the
+desktop checks twice. After selecting **Sign in with Device Code** from
+the desktop launcher, the CLI reached its workspace and a separate
+`codex login status` returned 0. This test stopped at sign-in.
+
 ## Build 14
 
 The APK recipe applies the [kernel overlay](../tools/paddesk/cli-kernel.patch)
@@ -102,8 +134,8 @@ It uses only local test data. The Python interpreter came from a fresh
 `uv python install 3.12.13 --no-bin --install-dir DIR` for macOS arm64.
 Node came from the [official arm64 distribution](https://nodejs.org/dist/v24.21.0/)
 with SHA-256 checked against SHASUMS256.txt. The test provider sent
-deterministic commands. Account login and live model streaming require
-separate verification.
+deterministic commands. See build 17 for the device sign-in check.
+Live inference and streaming remain separate checks.
 
 ## Build 10
 
@@ -162,4 +194,4 @@ ends. A public GitHub `git ls-remote` and a depth-one `git fetch` with
   one second. The timing difference needs more samples.
 * A signed-out network check reached the HTTP endpoints. The WebSocket
   handshake returned HTTP 401 on both the tablet and a signed-out native
-  control run. Authentication, live inference and streaming remain untested.
+  control run. The build 17 authentication check is described above.
