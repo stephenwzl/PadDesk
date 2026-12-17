@@ -32,6 +32,13 @@ def prepare(stage):
         cwd=ROOT,
     )
     subprocess.run(["tar", "-xf", "-", "-C", stage], input=archive, check=True)
+    overlays = ROOT / "tools/paddesk"
+    subprocess.run(["patch", "-p1", "--batch", "-i", overlays / "cli-kernel.patch"],
+                   cwd=stage, check=True)
+    for name in ("pad_sandbox.h", "pad_sandbox.cpp", "pad_script.h"):
+        shutil.copy2(overlays / name, stage / "kernel" / name)
+    replace(stage / "CMakeLists.txt", "  kernel/proc.cpp",
+            "  kernel/proc.cpp\n  kernel/pad_sandbox.cpp")
     # The v0.9 loader enters a new image in-process for execve and posix_spawn.
     proc = stage / "kernel/proc.cpp"
     shutil.copy2(ROOT / "tools/paddesk/exec_pipes.h", proc.parent)
@@ -92,7 +99,7 @@ def main():
         env = dict(os.environ)
         env.setdefault("VERSION_NAME", "PadDesk-" + subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip())
-        env.setdefault("VERSION_CODE", "10")
+        env.setdefault("VERSION_CODE", "14")
         subprocess.run(["scripts/build.sh"], cwd=stage, env=env, check=True)
         subprocess.run(["scripts/build-apk.sh"], cwd=stage, env=env, check=True)
         key = ROOT / "build/debug.keystore"
