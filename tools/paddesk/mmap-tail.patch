@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
+index 4a8cb04..7c46183 100644
+--- a/kernel/bsd.cpp
++++ b/kernel/bsd.cpp
+@@ -1045,16 +1045,32 @@ Sys do_mmap(const uint64_t* a) {
+     if (!(flags & d::MAP_FIXED_)) vm::release(addr, len);
+     return Sys::fail(d::err(e));
+   }
+-  if (code) {
+-    struct stat st;
+-    if (fstat(fd, &st) == 0 && st.st_size > off) {
+-      uint64_t in_file = static_cast<uint64_t>(st.st_size - off);
++  // A Darwin private mapping is zero-filled through the last 16 KiB page.
++  // Linux faults on each whole host page past EOF. Fill only the gap in
++  // that final guest page, leaving subsequent pages and shared files alone.
++  static const long host_page = sysconf(_SC_PAGESIZE);
++  struct stat st;
++  if (!anon && !shared && (code || (host_page > 0 && uint64_t(host_page) < vm::kPage)) &&
++      fstat(fd, &st) == 0 && off >= 0 && st.st_size > off) {
++    uint64_t in_file = static_cast<uint64_t>(st.st_size - off);
++    if (S_ISREG(st.st_mode) && in_file < len && host_page > 0 && uint64_t(host_page) < vm::kPage) {
++      const uint64_t mask = static_cast<uint64_t>(host_page) - 1;
++      const uint64_t start = (in_file + mask) & ~mask;
++      const uint64_t end = vm::round_up(in_file);
++      if (start < end && mmap(reinterpret_cast<void*>(addr + start), end - start, prot,
++                              MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED) {
++        const int e = errno;
++        vm::release(addr, len);
++        return Sys::fail(d::err(e));
++      }
++    }
++    if (code) {
+       const uint64_t bytes = (in_file < len ? in_file : len) & ~3ull;
+       loader::rewrite_tpidrro(addr, bytes);
+       if (prot == (PROT_READ | PROT_EXEC)) isa_compat::note_image(addr, bytes);
+     }
+-    mprotect(r, len, prot);
+   }
++  if (code) mprotect(r, len, prot);
+   vm::mark(addr, len, true);
+   memobj::bump_maps_gen();
+   ILOG(kVm, "mmap %#llx+%#llx prot %d flags %#x fd %d off %#llx", (unsigned long long)addr,

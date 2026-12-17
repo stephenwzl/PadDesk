@@ -37,7 +37,7 @@ def prepare(stage):
     subprocess.run(["tar", "-xf", "-", "-C", stage], input=archive, check=True)
     overlays = ROOT / "tools/paddesk"
     for patch in ("cli-kernel.patch", "surfaces.patch", "vm-reclaim.patch",
-                  "null-path.patch"):
+                  "null-path.patch", "volume-path.patch", "mmap-tail.patch"):
         subprocess.run(["patch", "-p1", "--batch", "-i", overlays / patch],
                        cwd=stage, check=True)
     shutil.copy2(ROOT / "kernel/surface_store.h", stage / "kernel")
@@ -108,7 +108,7 @@ def main():
         env = dict(os.environ)
         env.setdefault("VERSION_NAME", "PadDesk-" + subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip())
-        env.setdefault("VERSION_CODE", "18")
+        env.setdefault("VERSION_CODE", "19")
         subprocess.run(["scripts/build.sh"], cwd=stage, env=env, check=True)
         subprocess.run(["scripts/build-apk.sh"], cwd=stage, env=env, check=True)
         key = ROOT / "build/debug.keystore"
