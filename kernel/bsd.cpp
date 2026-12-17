@@ -65,6 +65,7 @@
 #include "isa_compat.h"
 #include "kevent.h"
 #include "proc.h"
+#include "pty.h"
 #include "trap.h"
 #include "vm.h"
 #include "gen/trap_names.inc"
@@ -104,12 +105,13 @@ Sys host(long r) { return r < 0 ? Sys::fail(d::err(errno)) : Sys::ok(static_cast
 
 
 // Guest path of an open directory fd (for *at calls): the host path minus the root.
-bool fd_guest_path(int fd, char* out) {
+bool fd_guest_path(int fd, char* out, bool allow_pty = false) {
   char proc[64], host[path::kMax];
   snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
   ssize_t n = readlink(proc, host, sizeof host - 1);
   if (n <= 0) return false;
   host[n] = 0;
+  if (allow_pty && pty::slave(host)) { strcpy(out, host); return true; }
   size_t rl = strlen(path::root());
   if (strncmp(host, path::root(), rl) != 0) return false;
   strcpy(out, host[rl] ? host + rl : "/");
@@ -433,6 +435,7 @@ int reopen_last_slot(int path, int flags) {
 // the private slot protected, but do not hold the guard over a FIFO open.
 int checked_write_open(const char* name, int flags, mode_t mode, bool& created) {
   const auto& cr = proc::cred();
+  if (pty::slave(name)) return pty::open_slave(name, flags, mode);
   // resolve_impl maps these fixed system devices directly to the host.
   // They carry no guest mode and need only the returned slot, even for
   // a SETEXEC redirection with one descriptor left. Never match /dev/fd.
@@ -1203,7 +1206,7 @@ Sys do_fcntl(const uint64_t* a) {
     case 50:    // F_GETPATH
     case 102: { // F_GETPATH_NOFIRMLINK
       char guest[path::kMax];
-      if (!fd_guest_path(fd, guest)) return Sys::fail(d::EBADF_);
+      if (!fd_guest_path(fd, guest, true)) return Sys::fail(d::EBADF_);
       // XNU reports the last path of an open, unlinked temporary file. Linux
       // appends a marker in /proc/self/fd. Only trim one, and only for an
       // unlinked regular file: a live filename can end in the same text.
@@ -1216,7 +1219,7 @@ Sys do_fcntl(const uint64_t* a) {
         if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 0) {
           // Unlink may have raced the first read of a literal suffix. Only
           // remove the marker from a path sampled after seeing zero links.
-          if (!fd_guest_path(fd, guest)) return Sys::fail(d::EBADF_);
+          if (!fd_guest_path(fd, guest, true)) return Sys::fail(d::EBADF_);
           len = strlen(guest);
           if (marked()) len -= suffix;
         }
@@ -2169,6 +2172,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       ssize_t r = read(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
       if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
         r = read(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
+      if (r < 0 && errno == EIO && pty::hung_up_master(static_cast<int>(a[0]))) r = 0;
       return transfer(a[0], false, host(r));
     }
     case B_write: case B_write_nocancel: case B_guarded_write_np: {
@@ -2231,6 +2235,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           hit |= memobj::prepare_write(reinterpret_cast<uint64_t>(iov[i].iov_base), iov[i].iov_len);
         if (hit) r = readv(static_cast<int>(a[0]), iov, cnt);
       }
+      if (r < 0 && errno == EIO && pty::hung_up_master(static_cast<int>(a[0]))) r = 0;
       return transfer(a[0], false, host(r));
     }
     case B_writev: case B_writev_nocancel: case B_guarded_writev_np: {
@@ -2375,7 +2380,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // xattr skipping, default_owner, and volume_dev (instead of three readlinks).
       char hp_buf[path::kMax];
       const char* hp = nullptr;
-      if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) {
+      if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) || S_ISCHR(st.st_mode)) {
         char proc[64];
         snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
         ssize_t n = readlink(proc, hp_buf, sizeof hp_buf - 1);
@@ -2391,6 +2396,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       d::apply_guest_mode(st, hp, fd);
       d::stat_from_linux(st, gp<d::stat64_>(a[1]));
+      if (S_ISCHR(st.st_mode) && pty::slave(hp)) gp<d::stat64_>(a[1])->dev = volume_dev(hp);
       gp<d::stat64_>(a[1])->flags = d::get_guest_flags(hp, fd);
       // Only regular files and directories keep a creation time (darwin.h set_guest_crtime):
       // nothing is looked up for a pipe's, a socket's or a terminal's.

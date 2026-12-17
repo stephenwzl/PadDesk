@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+--- a/kernel/bsd.cpp
++++ b/kernel/bsd.cpp
+@@ -55,4 +55,5 @@
+ #include "kevent.h"
+ #include "proc.h"
++#include "pty.h"
+ #include "trap.h"
+ #include "vm.h"
+@@ -94,5 +95,5 @@
+
+ // Guest path of an open directory fd (for *at calls): the host path minus the root.
+-bool fd_guest_path(int fd, char* out) {
++bool fd_guest_path(int fd, char* out, bool allow_pty = false) {
+   char proc[64], host[path::kMax];
+   snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
+@@ -100,4 +101,5 @@
+   if (n <= 0) return false;
+   host[n] = 0;
++  if (allow_pty && pty::slave(host)) { strcpy(out, host); return true; }
+   size_t rl = strlen(path::root());
+   if (strncmp(host, path::root(), rl) != 0) return false;
+@@ -421,4 +423,5 @@
+     return host(torch::open_device(lflags & O_ACCMODE, (lflags & O_CLOEXEC) != 0,
+                                    (lflags & O_NONBLOCK) != 0));
++  if (pty::slave(host_path)) return host(pty::open_slave(host_path, lflags, want));
+   int fd = open(host_path, lflags, narrow ? (want | 0600) : want);
+   if (fd >= 0 && download::writer(g_exe_path, host_path, lflags)) {
+@@ -636,5 +639,5 @@
+     case 102: { // F_GETPATH_NOFIRMLINK
+       char guest[path::kMax];
+-      if (!fd_guest_path(fd, guest)) return Sys::fail(d::EBADF_);
++      if (!fd_guest_path(fd, guest, true)) return Sys::fail(d::EBADF_);
+       // XNU reports the last path of an open, unlinked temporary file. Linux
+       // appends a marker in /proc/self/fd. Only trim one, and only for an
+@@ -649,5 +652,5 @@
+           // Unlink may have raced the first read of a literal suffix. Only
+           // remove the marker from a path sampled after seeing zero links.
+-          if (!fd_guest_path(fd, guest)) return Sys::fail(d::EBADF_);
++          if (!fd_guest_path(fd, guest, true)) return Sys::fail(d::EBADF_);
+           len = strlen(guest);
+           if (marked()) len -= suffix;
+@@ -1467,4 +1470,5 @@
+       if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
+         r = read(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
++      if (r < 0 && errno == EIO && pty::hung_up_master(static_cast<int>(a[0]))) r = 0;
+       return transfer(a[0], false, host(r));
+     }
+@@ -1528,4 +1532,5 @@
+         if (hit) r = readv(static_cast<int>(a[0]), iov, cnt);
+       }
++      if (r < 0 && errno == EIO && pty::hung_up_master(static_cast<int>(a[0]))) r = 0;
+       return transfer(a[0], false, host(r));
+     }
+@@ -1651,5 +1656,5 @@
+       char hp_buf[path::kMax];
+       const char* hp = nullptr;
+-      if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) {
++      if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) || S_ISCHR(st.st_mode)) {
+         char proc[64];
+         snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
+@@ -1667,4 +1672,5 @@
+       d::apply_guest_mode(st, hp, fd);
+       d::stat_from_linux(st, gp<d::stat64_>(a[1]));
++      if (S_ISCHR(st.st_mode) && pty::slave(hp)) gp<d::stat64_>(a[1])->dev = volume_dev(hp);
+       gp<d::stat64_>(a[1])->flags = d::get_guest_flags(hp, fd);
+       if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) {
+--- a/kernel/proc.cpp
++++ b/kernel/proc.cpp
+@@ -36,4 +36,5 @@
+ #include "pad_sandbox.h"
+ #include "pad_script.h"
++#include "pty.h"
+ #include "ipc.h"
+ #include "kevent.h"
+@@ -1094,5 +1095,6 @@
+             int lflags = d::open_flags_to_linux(oflag, hp);
+             if (path::has_nofollow_prefix(gpth)) lflags |= O_NOFOLLOW;
+-            int nfd = pad::deny_open(hp, lflags) ? -1 : open(hp, lflags, mode);
++            int nfd = pad::deny_open(hp, lflags) ? -1 :
++                      pty::slave(hp) ? pty::open_slave(hp, lflags, mode) : open(hp, lflags, mode);
+             if (nfd < 0 && pad::restricted()) {
+               // The parent has already been notified of the spawn. Never

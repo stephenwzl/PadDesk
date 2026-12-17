@@ -784,7 +784,10 @@ void* timer_main(void*) {
 }
 
 constexpr uint32_t NOTE_EXIT = 0x80000000u, NOTE_FORK = 0x40000000u, NOTE_EXEC = 0x20000000u,
-                   NOTE_EXITSTATUS = 0x04000000u;
+                   NOTE_EXITSTATUS = 0x04000000u, NOTE_EXIT_DETAIL = 0x02000000u;
+// Darwin sys/event.h: an exit returns the requested NOTE_* bits independently.
+// A subscriber to NOTE_EXITSTATUS alone uses that bit to recognize the status.
+constexpr uint32_t kExitNotes = NOTE_EXIT | NOTE_EXITSTATUS | NOTE_EXIT_DETAIL;
 
 // Whether this process still has an EVFILT_SIGNAL watch of itself (g_lock held).
 bool signal_watch_left() {
@@ -808,8 +811,11 @@ void proc_check(int i) {
     exited = true;  // reaped meanwhile
     status = k.p_status;
   }
-  if (exited && !(k.p_pending & NOTE_EXIT) && !(k.kev.flags & EV_EOF)) { notes |= NOTE_EXIT; k.p_status = status; }
-  notes &= (k.kev.fflags | NOTE_EXIT);  // exit is always reported
+  if (exited && !(k.p_pending & kExitNotes) && !(k.kev.flags & EV_EOF)) {
+    notes |= kExitNotes;
+    k.p_status = status;
+  }
+  notes &= k.kev.fflags;
   if (!notes) return;
   k.p_pending |= notes;
   activate(i);
@@ -1111,8 +1117,8 @@ int apply(int kq, const Kev& c) {
         k.p_forks = forks;
         k.p_status = status;
         watch_processes();
-        if (exited) {
-          k.p_pending = NOTE_EXIT;
+        if (exited && (c.fflags & kExitNotes)) {
+          k.p_pending = c.fflags & kExitNotes;
           activate(i);
         }
         break;
@@ -1369,8 +1375,8 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
       k.active = false;
       if (!notes) return false;
       out->fflags = notes;
-      if (notes & NOTE_EXIT) {
-        if (k.kev.fflags & NOTE_EXITSTATUS) out->data = k.p_status;
+      if (notes & kExitNotes) {
+        out->data = (notes & NOTE_EXITSTATUS) ? k.p_status : 0;
         out->flags |= EV_EOF | EV_ONESHOT;
         k.kev.flags |= EV_EOF | EV_ONESHOT;  // gone after this event (XNU)
       }

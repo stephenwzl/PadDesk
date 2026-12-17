@@ -38,10 +38,11 @@ def prepare(stage):
     overlays = ROOT / "tools/paddesk"
     for patch in ("cli-kernel.patch", "surfaces.patch", "vm-reclaim.patch",
                   "null-path.patch", "volume-path.patch", "mmap-tail.patch",
-                  "disk-media.patch", "vm-wrap.patch"):
+                  "disk-media.patch", "vm-wrap.patch", "pty.patch", "exit-status.patch"):
         subprocess.run(["patch", "-p1", "--batch", "-i", overlays / patch],
                        cwd=stage, check=True)
     shutil.copy2(ROOT / "kernel/surface_store.h", stage / "kernel")
+    shutil.copy2(ROOT / "kernel/pty.h", stage / "kernel")
     for name in ("pad_sandbox.h", "pad_sandbox.cpp", "pad_script.h"):
         shutil.copy2(overlays / name, stage / "kernel" / name)
     replace(stage / "CMakeLists.txt", "  kernel/proc.cpp",
@@ -109,7 +110,7 @@ def main():
         env = dict(os.environ)
         env.setdefault("VERSION_NAME", "PadDesk-" + subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip())
-        env.setdefault("VERSION_CODE", "21")
+        env.setdefault("VERSION_CODE", "23")
         subprocess.run(["scripts/build.sh"], cwd=stage, env=env, check=True)
         subprocess.run(["scripts/build-apk.sh"], cwd=stage, env=env, check=True)
         key = ROOT / "build/debug.keystore"

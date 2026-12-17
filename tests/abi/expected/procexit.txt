@@ -1,0 +1,6 @@
+exit: events 1 notes 0x80000000 eof 1 oneshot 1 data 0 status 9472
+status: events 1 notes 0x4000000 eof 1 oneshot 1 data 9472 status 9472
+both: events 1 notes 0x84000000 eof 1 oneshot 1 data 9472 status 9472
+detail: events 1 notes 0x2000000 eof 1 oneshot 1 data 0 status 9472
+terminated: events 1 notes 0x86000000 eof 1 oneshot 1 data 15 status 15
+end: reached
