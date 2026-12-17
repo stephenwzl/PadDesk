@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+diff --git a/kernel/path.cpp b/kernel/path.cpp
+index 32f4a8b..1d5816e 100644
+--- a/kernel/path.cpp
++++ b/kernel/path.cpp
+@@ -185,6 +185,8 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
+                         const char* base, bool no_link_anywhere,
+                         struct stat* st_out, bool* have_st) {
+   if (have_st) *have_st = false;
++  // xip probes statfs with a null path. Report the copy-in failure to the caller.
++  if (!guest) return darwin::EFAULT_;
+   // pending: the rest of the path still to walk; out: the resolved guest prefix.
+   char pending[kMax], out[kMax], link[kMax], tmp[kMax];
+   size_t plen = strlen(guest);
