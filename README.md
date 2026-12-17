@@ -1,3 +1,13 @@
+# PadDesk
+
+PadDesk 是基于 [iDroid](https://github.com/tiann/iDroid) 的独立测试版，用于在小米平板上运行 macOS。这个分支修复了部分 Vulkan 驱动下的窗口黑块、Finder 侧栏缺失和菜单栏显示异常。
+
+[小米平板 9 Pro Max 实测与构建步骤](docs/gpu/pad-9-pro-max.md) · [GPU 补丁](gpu/patches/metal2vulkan/series) · [打包脚本](scripts/build-pad.py)
+
+下方保留上游项目的说明和下载链接。PadDesk 使用独立包名和本机签名。
+
+---
+
 <p align="center">
   <img src="assets/idroid-logo.svg" alt="iDroid" width="96" height="96">
 </p>
