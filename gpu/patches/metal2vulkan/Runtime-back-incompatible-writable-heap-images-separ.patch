@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wang Zhilong <10472240+stephenwzl@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 15:43:17 +0800
+Subject: [PATCH] Runtime: back incompatible writable heap images separately
+
+On a Xiaomi Pad 9 Pro Max, buffers advertise memory types 0x4100
+and optimal BGRA8 render targets 0x1040. A Private heap cannot bind
+these images. Failing the size query drops entire command buffers
+in Finder. Private RGBA32Float storage images hit the same problem.
+
+Use the existing HeapOwn path for writable Private 2D images with
+an incompatible buffer memory type. Preserve logical placement,
+bounds, the block lifetime and the hazard ID. Separate backing costs
+device memory and cannot alias the heap. Keep dedicated-only images,
+imports, Shared memory and compatible bindings on their existing paths.
+
+Upstream-Status: Pending
+Signed-off-by: Wang Zhilong <10472240+stephenwzl@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/README.md         |  9 ++-
+ .../src/tests/private_target.rs               | 58 ++++++++++++++
+ crates/metal2vulkan-runtime/src/texture.rs    | 79 ++++++++++++++++---
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ 4 files changed, 133 insertions(+), 15 deletions(-)
+ create mode 100644 crates/metal2vulkan-runtime/src/tests/private_target.rs
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 59712be3e59f59f958fc38453802a9e7259b0bfc..194be29782ecc9176698feac0244f9dfca5c9c35 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -2541,8 +2541,13 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+   `heapTextureSizeAndAlignWithDescriptor:` with the device's own image requirements, not Metal's:
+   the size rounded up to, and the alignment raised to, the device's `bufferImageGranularity`, so
+   a buffer placed by the same answers never shares a granularity page with the texture. The
+-  answers differ by device, so the consumer places by this device's, and are the same for every
+-  storage mode. An image the device requires an allocation of its own for, or whose memory types
++  answers differ by device, so the consumer places by this device's. A writable Private 2D
++  image (render target or shader write) that excludes the Private buffer type can use
++  separate backing in device memory.
++  Its range is checked, its block is held and its uses take the heap's hazard ID. Like the
++  separate Shared image below, its bytes cannot alias another heap resource. This costs
++  additional image memory. Dedicated-only images still fail the query.
++  Otherwise an image the device requires an allocation of its own for, or whose memory types
+   leave out the heap's (`VkMemoryRequirements::memoryTypeBits`), is `Gap::HeapTexture`: at the
+   size query, the Private type; at the placement, the block's class's type (a Shared heap's on a
+   device without unified memory, below: the size query's answer).
+diff --git a/crates/metal2vulkan-runtime/src/tests/private_target.rs b/crates/metal2vulkan-runtime/src/tests/private_target.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a97b62499aeba1cd96e34288b992028ae6f5a3b
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/tests/private_target.rs
+@@ -0,0 +1,58 @@
++//! Disjoint optimal-image and buffer memory types. Exercise the guest's logical
++//! placement checks even when the driver allocates separate image storage.
++
++use super::*;
++
++#[test]
++fn separate_backing_only_for_incompatible_private_targets() {
++    let mut d = TextureDescriptor::new(TextureType::Type2D, PixelFormat::BGRA8Unorm, 2560, 1706);
++    d.usage = TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET;
++    // The observed buffer mask is 0x4100. Both possible buffer types are absent.
++    assert!(!own_private_image(&d, 8, 0x1040, false));
++    d.storage_mode = StorageMode::Private;
++    for ty in [8, 14] {
++        assert!(own_private_image(&d, ty, 0x1040, false));
++        assert!(!own_private_image(&d, ty, 0x1040 | (1 << ty), false));
++        assert!(!own_private_image(&d, ty, 0x1040, true));
++        assert!(!own_private_image(&d, ty, 0, false));
++    }
++    d = TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGBA32Float, 160, 107);
++    d.storage_mode = StorageMode::Private;
++    d.usage = TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE;
++    assert!(own_private_image(&d, 8, 0x1040, false));
++    d.usage = TextureUsage::SHADER_READ;
++    assert!(!own_private_image(&d, 8, 0x1040, false));
++    d.usage = TextureUsage::RENDER_TARGET;
++    d.texture_type = TextureType::Type2DArray;
++    assert!(!own_private_image(&d, 8, 0x1040, false));
++}
++
++#[test]
++fn separate_backing_preserves_footprint_bounds_and_alignment() {
++    let requirements = vk::MemoryRequirements {
++        size: 0x11e7c40,
++        alignment: 4096,
++        memory_type_bits: 0x1040,
++    };
++    let fit = heap_footprint(4096, &requirements);
++    assert_eq!(
++        fit,
++        SizeAndAlign {
++            size: 0x11e8000,
++            align: 4096
++        }
++    );
++    let heap = HeapRange {
++        block: BlockId(1),
++        offset: 4096,
++        len: fit.size + 4096,
++    };
++    let len = heap.offset + heap.len;
++    assert_eq!(heap_place(heap, 4096, fit, 0, len).unwrap(), 8192);
++    for (offset, size) in [(1, len), (8192, len), (0, len - 1), (u64::MAX, len)] {
++        assert!(matches!(
++            heap_place(heap, offset, fit, 0, size),
++            Err(Error::Refused(Refusal::HeapTexturePlace { .. }))
++        ));
++    }
++}
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index bcbb44125c451115d92f57c64fa8d33d14421a58..ec3a5c8017f0023edfeac32e1e897bcde98a5038 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -1669,7 +1669,9 @@ impl Device {
+     /// rounded up to, and the alignment raised to, the device's buffer-image granularity, so that
+     /// a buffer placed by the same answers never shares a granularity page with the texture.
+     ///
+-    /// The answer is the same for every storage mode. On a device with unified memory
++    /// Writable Private 2D images whose memory types exclude the Private buffer type
++    /// reserve the same logical range with separate backing. They share the heap's
++    /// lifetime and hazard ID, but cannot alias its bytes. On a device with unified memory
+     /// ([`Device::has_unified_memory`]), a texture whose image does not take the Shared memory type
+     /// is sized here and refused where it is placed in a Shared heap; elsewhere a Shared heap's
+     /// texture is an image of its own, placed in the heap by these answers
+@@ -1683,7 +1685,7 @@ impl Device {
+     /// Err: as [`Device::new_texture`], but for the index and allocation errors, and, for a
+     /// texture buffer, as [`Buffer::new_texture`], but for the index and the buffer's layout;
+     /// [`Gap::HeapTexture`] for an image the device requires an allocation of its own for, or
+-    /// that does not take the Private memory type.
++    /// that excludes the Private memory type outside the writable 2D case above.
+     pub fn heap_texture_size_and_align(
+         &self,
+         descriptor: &TextureDescriptor,
+@@ -1691,9 +1693,28 @@ impl Device {
+         if descriptor.texture_type == TextureType::TextureBuffer {
+             return self.heap_texels_fit(descriptor);
+         }
++        self.private_heap_image(descriptor).map(|(fit, _)| fit)
++    }
++
++    /// Return the logical footprint and whether the image needs independent backing.
++    fn private_heap_image(
++        &self,
++        descriptor: &TextureDescriptor,
++    ) -> Result<(SizeAndAlign, bool), Error> {
+         let (requirements, dedicated) = self.heap_image_requirements(descriptor)?;
+-        let private = MemoryClass::Private;
+-        heap_fit(self.core(), descriptor, private, &requirements, dedicated)
++        let core = self.core();
++        let ty = core.memory_type(MemoryClass::Private);
++        if own_private_image(descriptor, ty, requirements.memory_type_bits, dedicated) {
++            return Ok((heap_footprint(core.granularity, &requirements), true));
++        }
++        heap_fit(
++            core,
++            descriptor,
++            MemoryClass::Private,
++            &requirements,
++            dedicated,
++        )
++        .map(|fit| (fit, false))
+     }
+ 
+     /// The memory requirements of the device's image of `descriptor`, and whether the device
+@@ -1899,7 +1920,10 @@ impl Device {
+     /// The heap's block is Private or Shared, as Metal's heap is: in either, the image is the
+     /// device's optimal one. In a Private heap, and in a Shared heap on a device with unified
+     /// memory ([`Device::has_unified_memory`]: an integrated GPU or a CPU device), it is bound in
+-    /// the block's memory. On a device without it, whose Shared memory is system memory the
++    /// the block's memory where compatible. A writable Private 2D image that excludes the
++    /// Private heap type uses separate storage with the same placement checks and hazard ID,
++    /// as described by [`Device::heap_texture_size_and_align`]. On a device without unified
++    /// memory, whose Shared memory is system memory the
+     /// device reaches across its bus, a Shared heap's texture is an image of its own in device
+     /// memory, as [`Device::new_texture`] makes one, and its range in the heap is left unused:
+     /// it allocates, it aliases nothing in the heap, and its bytes are its own, not zeroed, as
+@@ -1933,7 +1957,7 @@ impl Device {
+     /// `Device::import_dma_buf` and `Device::import_dma_bufs`; on a device without it, a texture in
+     /// an imported block, a Shared one, is an image of its own as in any Shared heap), or an image
+     /// the device requires an allocation of its own for or that does not take the memory type of
+-    /// the block's class (the Private or the Shared type; for a Shared heap's image of its own,
++    /// the block's class (for separately backed Private and Shared images, the same exceptions
+     /// as [`Device::heap_texture_size_and_align`]); [`Refusal::HeapTexturePlace`] for a heap range
+     /// that leaves its block, or a texture that does not fit in the heap at `offset` or is not
+     /// aligned there as the device requires ([`Device::heap_texture_size_and_align`]). A
+@@ -1983,7 +2007,8 @@ impl Device {
+     /// The source of a texture placed at `offset` in `heap`: the heap's block, which the consumer
+     /// holds and which is a Private or Shared block of the pool's memory. On a device without
+     /// unified memory (rule 2's unified-memory query, [`Device::has_unified_memory`]), a Shared
+-    /// heap's texture is an image of its own, its place in the heap checked against the size
++    /// heap's texture is an image of its own. So is a writable Private 2D image whose
++    /// memory types exclude its heap's type. Each placement is checked against the size
+     /// query's answers ([`Device::heap_texture_size_and_align`]) as an image in the heap's memory
+     /// is against its own. A `Memoryless` descriptor's is an image of its own in any heap, at any
+     /// offset, its place unchecked, as plain Metal's takes none of its heap.
+@@ -2016,6 +2041,13 @@ impl Device {
+                 pixel_format: descriptor.pixel_format,
+             }));
+         }
++        if block.memory.class == MemoryClass::Private && private_target(descriptor) {
++            let (fit, own) = self.private_heap_image(descriptor)?;
++            if own {
++                heap_place(heap, offset, fit, block.memory.base(), block.memory.len)?;
++                return Ok(Source::HeapOwn(block, heap));
++            }
++        }
+         Ok(Source::Heap(block, heap, offset))
+     }
+ 
+@@ -2410,7 +2442,8 @@ impl Device {
+                 )
+             }
+             // An image of its own in device memory (`heap_source`): a Shared heap's on a device
+-            // without unified memory, a memoryless one's in any heap; the texture holds the heap's
++            // without unified memory, a private image with disjoint memory types or a
++            // memoryless one in any heap. The texture holds the heap's
+             // block, as one in it does.
+             Source::HeapOwn(block, _) => (Bind::Pooled, Some(Under::Heap { block, at: None })),
+             Source::Over(..)
+@@ -5704,7 +5737,8 @@ enum Source<'a> {
+     /// A block, a heap's range of it, and the texture's offset in the heap.
+     Heap(Arc<Block>, HeapRange, u64),
+     /// A heap's block and range, for an image of its own in device memory: a Shared heap's on a
+-    /// device without unified memory, and a `Memoryless` descriptor's in any heap
++    /// device without unified memory, a private image with disjoint memory types or
++    /// a `Memoryless` descriptor's in any heap
+     /// ([`Device::new_heap_texture`]).
+     HeapOwn(Arc<Block>, HeapRange),
+     /// A buffer, the texture's offset in it, its rows' pitch, and what the making does where the
+@@ -5807,11 +5841,28 @@ fn heap_fit(
+             pixel_format: d.pixel_format,
+         }));
+     }
+-    let granularity = core.granularity.max(1);
+-    Ok(SizeAndAlign {
++    Ok(heap_footprint(core.granularity, requirements))
++}
++
++fn private_target(d: &TextureDescriptor) -> bool {
++    d.storage_mode == StorageMode::Private
++        && d.texture_type == TextureType::Type2D
++        && d.usage
++            .intersects(TextureUsage::RENDER_TARGET | TextureUsage::SHADER_WRITE)
++}
++
++/// A buffer-backed heap and an optimal image can have disjoint Vulkan memory types.
++/// Keep the logical range and hazard ID, but bind these private images separately.
++fn own_private_image(d: &TextureDescriptor, ty: u32, bits: u32, dedicated: bool) -> bool {
++    private_target(d) && !dedicated && bits != 0 && bits & (1 << ty) == 0
++}
++
++fn heap_footprint(granularity: u64, requirements: &vk::MemoryRequirements) -> SizeAndAlign {
++    let granularity = granularity.max(1);
++    SizeAndAlign {
+         size: requirements.size.next_multiple_of(granularity),
+         align: requirements.alignment.max(granularity),
+-    })
++    }
+ }
+ 
+ /// The memory requirements of the device's image of `d`, `shape` and `plan`, and whether the device
+@@ -10751,3 +10802,7 @@ mod listed_tests;
+ #[cfg(test)]
+ #[path = "tests/sampled_view.rs"]
+ mod sampled_view_tests;
++
++#[cfg(test)]
++#[path = "tests/private_target.rs"]
++mod private_target_tests;
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 92c5d2f5440199c069820f272a728a004e1275a0..6c752cc88ccc166b430c39efeb2a22891d02d3ec 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 633;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2627;
++pub const RUNTIME_VERSION: u32 = 2628;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
