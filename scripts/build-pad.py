@@ -32,6 +32,14 @@ def prepare(stage):
         cwd=ROOT,
     )
     subprocess.run(["tar", "-xf", "-", "-C", stage], input=archive, check=True)
+    # The v0.9 loader enters a new image in-process for execve and posix_spawn.
+    proc = stage / "kernel/proc.cpp"
+    shutil.copy2(ROOT / "tools/paddesk/exec_pipes.h", proc.parent)
+    replace(proc, '#include "proc.h"', '#include "proc.h"\n#include "exec_pipes.h"')
+    hook = "  trap::necp_reset(trap::NecpReset::Exec);"
+    if proc.read_text().count(hook) != 2:
+        raise RuntimeError("Expected both exec paths in the pinned kernel")
+    replace(proc, hook, hook + "\n  close_exec_pipes();")
     for name in ("build-apk.sh", "build-fwprep.sh"):
         shutil.copy2(ROOT / "scripts" / name, stage / "scripts" / name)
     for name in ("LICENSE", "tools/fwprep"):
@@ -84,7 +92,7 @@ def main():
         env = dict(os.environ)
         env.setdefault("VERSION_NAME", "PadDesk-" + subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip())
-        env.setdefault("VERSION_CODE", "8")
+        env.setdefault("VERSION_CODE", "10")
         subprocess.run(["scripts/build.sh"], cwd=stage, env=env, check=True)
         subprocess.run(["scripts/build-apk.sh"], cwd=stage, env=env, check=True)
         key = ROOT / "build/debug.keystore"
