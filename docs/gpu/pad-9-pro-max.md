@@ -73,3 +73,49 @@ Inspect the periodic counts for `command-buffers-failed-invalid-resource`
 and `decode-refused`. The upstream source audit
 `tests::one_path::the_product_sources_take_one_path_for_every_device`
 has existing findings described in [gpu/README.md](../../gpu/README.md).
+
+## Build 8 device results and remaining issue
+
+This build also adapts [cao5555's Mali workarounds](https://github.com/tiann/iDroid/pull/2258)
+to ARM proprietary driver `0x0e000000` only. The optional storage usage for
+supported optimal color images is the same for both the heap requirements
+query and image creation. The second change keeps cache maintenance for
+declared Shared heaps allocated by the runtime. A driver ID and version
+match can cover other devices with that driver. Only the Pad 9 Pro Max was
+tested here. The original changes alone left the heap allocation failures
+reproducible.
+
+Record a 3:2 landscape clip at 1440 × 960 with the default wallpaper and
+light appearance. Alternate Finder and System Settings four times, leaving
+both windows stationary. Review the clip visually and run the helper with
+Python, NumPy and FFmpeg installed.
+
+```sh
+python3 tools/paddesk/check-bars.py before-switch.mp4 after-switch.mp4
+```
+
+The helper scales to 720 × 480 grayscale. It counts frames with a horizontal
+or vertical run of over 40 pixels below luma 9 in rows 18–419. A second
+counter detects at least 13 dark pixels in one column in rows 18–34.
+These are heuristics specific to the test scene. Window borders, shadows
+and dark content can trigger them, especially while dragging a window.
+Frame counts reflect the clips recorded by Android. They measure neither
+frame rate nor the incidence of all possible flicker.
+
+| Focus switch clip | Recorded frames | Long run | Below menu |
+| --- | ---: | ---: | ---: |
+| Original v0.9 | 38 | 38 | 38 |
+| PadDesk build 8 | 137 | 0 | 0 |
+
+Finder sidebar text, toolbar glyphs and menu extras were visible. The
+periodic GPU log showed no invalid-resource command buffer failures or
+decode refusals in the build 8 run. The runtime library tests had 321
+passes, two ignored subprocess helpers and the existing source audit
+failure. Its findings matched the unmodified patch series.
+
+**Open issue.** Close System Settings, select Applications in Finder,
+wait for icons, then switch to Desktop and back and scroll the icon
+grid. Thin dark stripes can persist in the wallpaper beside or above
+the window. One affected build 8 recording had a stripe below the menu
+in all 156 frames. A separate trial disabling the render-area hint alone
+on top of the heap fix produced larger stripes and was discarded.

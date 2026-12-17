@@ -61,3 +61,4 @@ Runtime-defer-secondary-render-passes-until-first-dr.patch
 Runtime-reuse-clean-shadow-subresources-across-passe.patch
 Runtime-only-export-SYNC_FD-when-timeline-WAIT_ANY-b.patch
 Runtime-back-incompatible-writable-heap-images-separ.patch
+Runtime-guard-optimal-color-images-and-heap-coherenc.patch

@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wang Zhilong <10472240+stephenwzl@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 15:52:08 +0800
+Subject: [PATCH] Runtime: guard optimal color images and heap coherence on
+ r56p0
+
+Adapt the two workarounds from cao5555 in tiann/iDroid#2258
+(6d7aa7413af7900968f83e3ff36bbaa8d80ce78e) for the short black
+bars seen under the menu on Xiaomi Pad 9 Pro Max. Scope both to
+ARM_PROPRIETARY driver version 0x0e000000.
+
+Use the same supported image usage when sizing and creating optimal
+images. Keep imported and linear image layout decisions intact.
+Retain full cache maintenance on runtime-allocated declared Shared
+heaps. Verify version boundaries and the alternate driver case.
+
+Source: https://github.com/tiann/iDroid/pull/2258
+Upstream-Status: Pending
+Co-authored-by: cao5555 <cao5555@users.noreply.github.com>
+Signed-off-by: Wang Zhilong <10472240+stephenwzl@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/command.rs    | 13 +++++-
+ crates/metal2vulkan-runtime/src/device.rs     | 12 ++++++
+ .../metal2vulkan-runtime/src/driver_bugs.rs   | 17 ++++++++
+ crates/metal2vulkan-runtime/src/floor.rs      |  9 ++++
+ .../src/tests/driver_bugs.rs                  | 28 +++++++++++-
+ crates/metal2vulkan-runtime/src/texture.rs    | 43 ++++++++++++++++++-
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ 7 files changed, 117 insertions(+), 7 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index 2c08f429c2d99d8eb966211edcbe53d13321c65d..fc7eea81d13080c69c84d8e803ca2729814d5ac3 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -1962,8 +1962,17 @@ impl Building {
+     /// through addresses alone (`crate::coherence`).
+     pub(crate) fn declare_heap(&mut self, heap: &Arc<Block>) {
+         self.keep_block(heap);
+-        if let Some(held) = self.coherence() {
+-            held.heap(heap.memory.id);
++        let is_import = matches!(
++            heap.memory.own,
++            Some(crate::memory::Own::Import {
++                vk_mapped: true,
++                ..
++            })
++        );
++        if !self.device.core().keep_declared_shared_heap_coherence || is_import {
++            if let Some(held) = self.coherence() {
++                held.heap(heap.memory.id);
++            }
+         }
+     }
+ 
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 0249c6c56b593d03d8cc0bb2c98219a9d466348a..5bf1cf7286b3b551cc3f3fcaa951b8eed3485a30 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -332,6 +332,12 @@ pub(crate) struct Core {
+     /// (`floor::Capabilities::pipeline_libraries`): every render content is made as libraries,
+     /// each of its `VkPipeline`s a fast link of them (`crate::render`).
+     pub(crate) pipeline_libraries: bool,
++    /// `DriverBug::OptimalColorAfbc` applies to this device's driver: 2D single-sample colour
++    /// `OPTIMAL` images probe `EXTENDED_USAGE | MUTABLE_FORMAT | STORAGE` to keep them off AFBC.
++    pub(crate) avoid_optimal_color_afbc: bool,
++    /// `DriverBug::DeclaredSharedHeapCoherence` applies to this device's driver: keep full cache
++    /// maintenance for runtime-allocated Shared heaps declared via `use_heap`.
++    pub(crate) keep_declared_shared_heap_coherence: bool,
+     /// `VK_EXT_device_fault`'s command, where device creation enabled it (where the device lists
+     /// it): a lost device's fault report, read once, at its first loss (`crate::fault`).
+     pub(crate) fault: Option<ash::ext::device_fault::Device>,
+@@ -1270,6 +1276,12 @@ impl Device {
+             multi_viewport: capabilities.features.core.multi_viewport == vk::TRUE,
+             render_passes,
+             pipeline_libraries: capabilities.pipeline_libraries,
++            avoid_optimal_color_afbc: capabilities
++                .driver_bugs
++                .contains(&floor::DriverBug::OptimalColorAfbc),
++            keep_declared_shared_heap_coherence: capabilities
++                .driver_bugs
++                .contains(&floor::DriverBug::DeclaredSharedHeapCoherence),
+             fault,
+             mesh,
+             indirect,
+diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+index 39590aceee82cbdeaa9a80e228793efbd61ac338..206628ad68e1f9accf845198d027bfc91c6475c9 100644
+--- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+@@ -69,6 +69,23 @@ const ROWS: &[Row] = rows! {
+         versions: 0..,
+         repro: "crates/metal2vulkan-devtools/examples/pipeline_library_repro/main.rs",
+     },
++    // Xiaomi Pad 9 Pro Max, G2 Ultra NX r56p0: opening Finder and scrolling
++    // System Settings leaves black rectangles and missing content. Limit the
++    // workaround to the reported Vulkan build. Recheck before widening it.
++    DriverBug {
++        bug: DriverBug::OptimalColorAfbc,
++        driver: vk::DriverId::ARM_PROPRIETARY,
++        versions: 0x0e00_0000..0x0e00_0001,
++        repro: "https://github.com/stephenwzl/PadDesk/blob/codex/xring-o3-macos/docs/gpu/pad-9-pro-max.md",
++        dies: "r56_compositor_workaround_is_scoped",
++    },
++    DriverBug {
++        bug: DriverBug::DeclaredSharedHeapCoherence,
++        driver: vk::DriverId::ARM_PROPRIETARY,
++        versions: 0x0e00_0000..0x0e00_0001,
++        repro: "https://github.com/stephenwzl/PadDesk/blob/codex/xring-o3-macos/docs/gpu/pad-9-pro-max.md",
++        dies: "r56_compositor_workaround_is_scoped",
++    },
+ };
+ 
+ /// The bugs of the rows that apply to a driver of ID `driver` at version `version`, in the table's
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index 7f0d461bf9246c6c56d15feaf3e2e2351b4c243f..6a7c9a59a2e7fa8a748ab1932883a1e6a30a2a45 100644
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -1330,6 +1330,15 @@ pub enum DriverBug {
+     /// [`Capabilities::pipeline_libraries`] is false and device creation enables neither
+     /// extension of [`PIPELINE_LIBRARY_EXTENSIONS`].
+     PipelineLibraries,
++    /// Single-sample 2D colour `OPTIMAL` images compressed with AFBC produce persistent 16×16
++    /// black tiles on composited/translucent surfaces. Image creation probes `MUTABLE_FORMAT |
++    /// EXTENDED_USAGE | STORAGE` via `ImageQuery` for formats that natively support
++    /// `STORAGE_IMAGE` to keep those images uncompressed without violating view usage rules.
++    OptimalColorAfbc,
++    /// Runtime-allocated non-coherent Shared heaps declared via `use_heap` require full cache
++    /// maintenance during rapid compositing/scrolling; direct host-pointer imports keep
++    /// declaration tracking unchanged.
++    DeclaredSharedHeapCoherence,
+ }
+ 
+ /// No Metal counterpart: one item of the floor that a device lacks.
+diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+index 34fac806f86656def1a516df1a4bf1ed6131ef96..5675c562249fd423d1e4d09ea400325bab5fe4e6 100644
+--- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+@@ -43,7 +43,7 @@ fn the_pipeline_library_row_applies_to_amdvlk_alone() {
+             let bugs = applying_to(driver, version);
+             let id = driver.as_raw();
+             assert!(
+-                driver == amdvlk || bugs.is_empty(),
++                bugs.contains(&DriverBug::PipelineLibraries) == (driver == amdvlk),
+                 "driver ID {id} at {version:#x}: {bugs:?}"
+             );
+         }
+@@ -51,7 +51,7 @@ fn the_pipeline_library_row_applies_to_amdvlk_alone() {
+ }
+ 
+ /// Every device of the cfg's kind holds the rows of its driver: the pipeline-library row and no
+-/// graphics pipeline libraries where Vulkan names AMD's open-source driver, and no row elsewhere.
++/// graphics pipeline libraries for AMDVLK, and the two compositor rows on Mali r56p0.
+ /// Its capabilities line is printed, for the leg's log.
+ #[cfg(any(m2v_gpu, m2v_cpu_icd))]
+ #[test]
+@@ -77,6 +77,11 @@ fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
+         let amdvlk = driver.driver_id == vk::DriverId::AMD_OPEN_SOURCE;
+         let want: &[DriverBug] = if amdvlk {
+             &[DriverBug::PipelineLibraries]
++        } else if driver.driver_id == vk::DriverId::ARM_PROPRIETARY && version == 0x0e00_0000 {
++            &[
++                DriverBug::OptimalColorAfbc,
++                DriverBug::DeclaredSharedHeapCoherence,
++            ]
+         } else {
+             &[]
+         };
+@@ -92,3 +97,22 @@ fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
+         );
+     }
+ }
++
++/// The Android 17 Pad 9 Pro Max reports 56.0.0. Do not opt adjacent builds
++/// or Mesa drivers into the workaround.
++#[test]
++fn r56_compositor_workaround_is_scoped() {
++    let arm = vk::DriverId::ARM_PROPRIETARY;
++    let version = 0x0e00_0000;
++    assert_eq!(
++        applying_to(arm, version),
++        [
++            DriverBug::OptimalColorAfbc,
++            DriverBug::DeclaredSharedHeapCoherence
++        ]
++    );
++    for other in [version - 1, version + 1, 0x0c40_1000] {
++        assert!(applying_to(arm, other).is_empty());
++    }
++    assert!(applying_to(vk::DriverId::MESA_PANVK, version).is_empty());
++}
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index ec3a5c8017f0023edfeac32e1e897bcde98a5038..cd410d8130ea2d0fa71fd6e43d0390fe964d329e 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -5822,6 +5822,41 @@ fn image_info<'a, 'b: 'a>(
+     }
+ }
+ 
++/// Select the same usage for the heap requirements query and image creation.
++/// The linear and imported image paths use their own usage and layout checks.
++fn optimal_usage(core: &Core, plan: &Plan, info: &mut vk::ImageCreateInfo<'_>) {
++    if core.avoid_optimal_color_afbc
++        && info.tiling == vk::ImageTiling::OPTIMAL
++        && info.image_type == vk::ImageType::TYPE_2D
++        && info.samples == vk::SampleCountFlags::TYPE_1
++        && plan.aspects == vk::ImageAspectFlags::COLOR
++        && core
++            .format_features(info.format)
++            .1
++            .contains(vk::FormatFeatureFlags2::STORAGE_IMAGE)
++    {
++        // Only add STORAGE when the image's own format supports STORAGE_IMAGE in optimal
++        // tiling; views of other formats already pass VkImageViewUsageCreateInfo from
++        // plan.usage (without this extra STORAGE bit), preserving VUID-VkImageViewCreateInfo-usage-02274.
++        let try_flags = info.flags
++            | vk::ImageCreateFlags::EXTENDED_USAGE
++            | vk::ImageCreateFlags::MUTABLE_FORMAT;
++        let try_usage = info.usage | vk::ImageUsageFlags::STORAGE;
++        let probe = crate::facts::ImageQuery {
++            format: info.format,
++            ty: info.image_type,
++            tiling: info.tiling,
++            usage: try_usage,
++            flags: try_flags,
++            view_formats: plan.view_formats.clone(),
++        };
++        if core.image_format_properties(&probe).is_some() {
++            info.flags = try_flags;
++            info.usage = try_usage;
++        }
++    }
++}
++
+ /// A heap texture's size and alignment from its image's `requirements`, in a heap of `class`:
+ /// rounded to the device's buffer-image granularity, so that no buffer shares a granularity page
+ /// with the image. `dedicated`: the device requires an allocation of its own for the image.
+@@ -5874,7 +5909,8 @@ fn image_requirements(
+     plan: &Plan,
+ ) -> (vk::MemoryRequirements, bool) {
+     let mut list = plan.format_list();
+-    let info = image_info(d, shape, plan, &mut list);
++    let mut info = image_info(d, shape, plan, &mut list);
++    optimal_usage(core, plan, &mut info);
+     let mut dedicated = vk::MemoryDedicatedRequirements::default();
+     let mut needs = vk::MemoryRequirements2::default().push_next(&mut dedicated);
+     let query = vk::DeviceImageMemoryRequirements::default().create_info(&info);
+@@ -5948,7 +5984,10 @@ impl Made {
+     ) -> Result<Objects, Unmade> {
+         let device = &core.device;
+         let mut list = plan.format_list();
+-        let info = image_info(d, shape, plan, &mut list);
++        let mut info = image_info(d, shape, plan, &mut list);
++        if matches!(bind, Bind::Pooled | Bind::Heap { .. }) {
++            optimal_usage(core, plan, &mut info);
++        }
+         let mut external = vk::ExternalMemoryImageCreateInfo::default();
+         let planes = explicit_planes(bind);
+         let mut explicit = vk::ImageDrmFormatModifierExplicitCreateInfoEXT::default();
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 6c752cc88ccc166b430c39efeb2a22891d02d3ec..dc908948c7ded92b21a5dae6587e735cede71d96 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 633;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2628;
++pub const RUNTIME_VERSION: u32 = 2629;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
