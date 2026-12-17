@@ -1,0 +1,39 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PadDesk repaint</title>
+<style>
+* {box-sizing:border-box}
+html {background:#f0f4fa}
+body {font:20px system-ui;color:#253b4f;margin:0}
+header {background:white;height:12vh;display:flex;align-items:center;padding-left:6vw}
+main {width:min(1060px,90vw); margin:4vh auto;}
+section {display:grid;grid-template-columns:1fr 1fr;align-items:center;min-height:65vh;border-radius:26px;background:white;padding:4vw;margin:24px auto;box-shadow:0 0 0 1px #d8e4f5}
+h1 {font-size:3vw;font-weight:450; margin:0 0 32px}
+article {background:#f7fafa;border-radius:25px;padding:2vw;min-height:190px}
+i {display:block;width:94px;height:35px;border-radius:35px;background:#256de0;margin:18px 0 0 auto}
+span {display:block;padding:17px 12px;border:2px solid #256de0;border-radius:6px;color:#234}
+aside {position:fixed;bottom:0;left:0;right:0;text-align:center;padding:10px;background:#bde7ec;transform:translateZ(0)}
+.alt section {background:#fff7d8}
+.alt article {background:#c8e9f9}
+.alt aside {background:#fde39c}
+.layers section {transform:translateZ(0)}
+</style>
+<header>PadDesk · Safari</header>
+<main></main><aside></aside>
+<script>
+const body=document.body, main=document.querySelector("main"), foot=document.querySelector("aside");
+for (let i=1;i<=6;i++) main.insertAdjacentHTML('beforeend','<section><div><h1>Drawing '+i+'</h1>Large window · <b></b></div><article><span>Surface test</span><p>Viewport and scrolling</p><i></i></article></section>');
+let t=0;
+function redraw(){
+ const phase=Math.floor((t%24)/6);
+ body.classList.toggle('alt',!!(t%2));
+ body.classList.toggle('layers',phase>1);
+ document.querySelectorAll('b').forEach((b)=>b.textContent='frame '+t);
+ if (phase%2) scrollTo(0, Math.round((t%6)*innerHeight*0.5)); else scrollTo(0,0);
+ foot.textContent=[innerWidth,innerHeight,devicePixelRatio,phase,t].join(" · ");
+ t++;
+}
+redraw();setInterval(redraw,850)
+</script>

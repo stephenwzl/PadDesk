@@ -120,24 +120,95 @@ the window. One affected build 8 recording had a stripe below the menu
 in all 156 frames. A separate trial disabling the render-area hint alone
 on top of the heap fix produced larger stripes and was discarded.
 
-## Safari page goes black in a large window
+## Full-width Safari repaints
 
-On build 14 the Safari toolbar, desktop and a few controls were still
-visible while a solid black rectangle covered most of a sign-in page.
-The window occupied the full width of a 2560 × 1706 desktop. Moving it
-by the toolbar moved the rectangle too. Dragging the top left corner
-inward until the window was about three quarters of the desktop width
-restored the page. Moving it back to the centre preserved the result.
-This keeps the tab and any in-progress sign-in open.
+On build 14 a large sign-in page went black except for a few controls.
+Moving the window moved the black rectangle with it. Shrinking the
+window repainted the page. The same fault reproduced with a local
+[light page](../../gpu/tests/fixtures/pad-repaint.html) that alternates
+colours, scroll position and composited layers.
 
-An area average at 140 × 94 gave 65% of the full screen below luma 9
-before resizing and less than 0.1% afterwards. This measure is specific
-to a light page. The GPU host reported cached surfaces with 64-byte
-linear row alignment. The logs showed neither a WebKit GPU abort nor an
-invalid-resource or decode rejection at the time.
+### Why a full surface pool matters
 
-This is a recovery procedure. A resize changes the backing size and
-triggers a repaint. To separate the two, test the
-[local repaint fixture](surface-cache-alignment.md) at full width, after
-a small resize, after reducing width to 75%, and again at full width.
-Use test content for recordings and keep sign-in pages out of traces.
+The GPU host advertises cached surfaces with 64-byte linear row
+alignment on this tablet. An IOSurface whose pages fit in the shared
+memfd can use a cached surface block. Under pressure or fragmentation
+v0.9 allocates individual backing files. The host declines the three-input
+copy request, leaving WebKit and WindowServer with independent copies.
+The [row alignment fix](surface-cache-alignment.md) handles the other
+case where the pages fit but the stride requires cached sharing.
+
+Build 16 on PadDesk macOS keeps the 1024 MiB memfd and registers a
+second 4096 MiB sparse range on the same GPU memory map. The file is
+unlinked before use. Its size is a limit on logical addresses, with
+storage allocated on demand. An allocation stays entirely in one file.
+Clients receive the same backing descriptors from the host and use
+logical offsets for GPU commands. The same cache, CPU lock, queue ordering
+and release protocol cover both ranges. The allocator waits for GPU
+release and discards pages before reuse. Failed releases leave the range
+reserved. If both ranges lack room, or a device lacks support for the
+second range, individual backing files can still be used. The kernel
+logs the first such miss per process when the shared spill is enabled.
+
+### Screen saver on the test device
+
+The original automatic Golden Gate Sunset screen saver retained batches
+of 14 decoded 3840 × 2160 surfaces per loop, each 27,901,952 bytes.
+One session reached 793 such files outside the initial memfd, with
+mappings in both WallpaperAerialsExtension and VTDecoderXPCService.
+Use **System Settings → Wallpaper → Screen Saver → Custom → Monterey**
+to avoid that workload on this device. It preserves the desktop image
+and existing timers. This is a per-user preference. The APK keeps
+the original video and decoder available. Switching back to Automatic
+can reproduce the decoder retention.
+
+### Repaint regression
+
+Run the allocator checks, serve the fixtures locally, and open
+`http://127.0.0.1:43861/pad-repaint.html` in guest Safari. Use the
+full desktop width with two tabs, toolbar, menu bar and Dock visible.
+Keep only test data in clips.
+
+```sh
+c++ -std=c++17 -Wall -Wextra -Werror tools/paddesk/check-surface-store.cpp -o /tmp/check-surface-store
+/tmp/check-surface-store
+adb reverse --no-rebind tcp:43861 tcp:43861
+python3 -m http.server 43861 --bind 127.0.0.1 --directory gpu/tests/fixtures
+```
+
+To force overflow without playing a video, temporarily set the two lines
+`--surface-ram` and `128` in the debug app's `files/mac/gpu-host.args`.
+Preserve any existing flags. Restart PadDesk. Confirm the first cached
+spill import in `files/mac/gpu-host.log`. Check the card, page margins
+and button for at least one 20.4 second cycle. Revisit the tab after an
+app switch. Restore the original flags, restart and repeat. Stop the
+server and remove the temporary reverse with
+`adb reverse --remove tcp:43861`.
+
+Use FFmpeg and NumPy on 1440 × 960 Android screen recordings.
+
+```sh
+python3 tools/paddesk/check-repaint.py before.mp4 after.mp4
+```
+
+The test counts frames in which more than 1% or 50% of the cropped
+light page is near black. It also checks for blue controls and counts
+large changes in the yellow area. Results depend on the fixture and
+window geometry. Recorded frame counts vary with screen updates.
+
+| Full-width Safari | Frames | >1% black | >50% black | Blue control missing | Colour changes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Build 14, 1024 MiB after Aerial playback | 336 | 289 | 99 | 135 | 15 |
+| Build 14, 128 MiB | 867 | 312 | 229 | 593 | 14 |
+| Build 15, 128 MiB after Aerial playback | 344 | 0 | 0 | 0 | 27 |
+| Build 16, 128 MiB | 402 | 0 | 0 | 0 | 31 |
+| Build 16, 1024 MiB after restart | 457 | 0 | 0 | 0 | 31 |
+
+At 128 MiB on build 16, WebKit GPU, Safari and WindowServer all
+mapped the shared spill file. One 17,498,112-byte surface remained
+reserved after a GPU timeout. The full-width sign-in form rendered
+again across tab switches and Android background/resume. These checks
+cover display up to the form. Credentials were never submitted.
+On one 1024 MiB cold start the guest stalled before the login window.
+Restarting PadDesk with the same settings reached the desktop.
+The cause of that startup stall is still open.

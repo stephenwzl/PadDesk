@@ -25,8 +25,8 @@
 // presented to it (kPresent) by the IOSurface's id, as the framebuffer driver presents one.
 //
 // IOSurfaces go in place (surface blocks, the kext's RgfxAcceleratorContexts.cpp and
-// RgfxAcceleratorLocks.cpp): the surfaces' memory is one file of this process's making, the
-// "surface RAM", which ikernel allocates every surface from (kSurfaceRam) and the device has as
+// RgfxAcceleratorLocks.cpp): this process provides the surface RAM and optional file-backed
+// overflow, which ikernel allocates surfaces from (kSurfaceRam) and the device has as
 // its guest's memory map. A surface's block names its pages there, cached: the GPU keeps its
 // own copy of the surface, and the pages and that copy meet only at a CPU lock of the surface
 // (kSurfaceLock) and at the block's release. No frame is copied to or from the pages.
@@ -96,6 +96,7 @@
 #include "RgfxUserClientABI.hpp"
 
 #include "gpu_link.h"
+#include "surface_store.h"
 
 #include "display_out.hpp"
 #include "frame_hint.hpp"
@@ -384,10 +385,10 @@ struct Client {
 
 class Host {
  public:
-  bool start(DisplayOut* display, uint64_t surface_ram_bytes) {
+  bool start(DisplayOut* display, uint64_t surface_ram_bytes, uint64_t spill_bytes) {
     display_out_ = display;
-    RvgMemoryRange ram_range = {};
-    RvgMemoryMap ram_map = {&ram_range, 1};
+    RvgMemoryRange ranges[2] = {};
+    RvgMemoryMap ram_map = {ranges, 1};
     if (surface_ram_bytes) {
       // The surfaces' memory: a file ikernel's processes map their surfaces from, all of it
       // mapped here for the device, for as long as the process lives.
@@ -402,9 +403,28 @@ class Host {
         ram_fd_ = -1;
       } else {
         ram_size_ = surface_ram_bytes;
-        ram_range.physical_address = kSurfaceRamBase;
-        ram_range.physical_length = surface_ram_bytes;
-        ram_range.host_address = at;
+        ranges[0] = {kSurfaceRamBase, ram_size_, at};
+      }
+    }
+    // A second range lets the producer and compositor import the same pages even when
+    // the memfd is fragmented or full. Only touched pages consume storage. The private
+    // GPU working directory holds the file only until unlink, before any writes.
+    if (ram_size_ && spill_bytes) {
+      char path[] = "surface-spill-XXXXXX";
+      int fd = mkostemp(path, O_CLOEXEC);
+      void* at = MAP_FAILED;
+      if (fd >= 0 && unlink(path) == 0 && ftruncate(fd, static_cast<off_t>(spill_bytes)) == 0 &&
+          fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 0, kPage) == 0)
+        at = mmap(nullptr, spill_bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE, fd, 0);
+      if (at == MAP_FAILED) {
+        say("surface spill unavailable: %s", strerror(errno));
+        if (fd >= 0) close(fd);
+      } else {
+        spill_fd_ = fd;
+        spill_size_ = spill_bytes;
+        ranges[1] = {kSurfaceRamBase + ram_size_, spill_size_, at};
+        ram_map.range_count = 2;
+        say("shared surface spill: %llu MiB sparse", (unsigned long long)(spill_size_ >> 20));
       }
     }
     RvgGraphicsCallbacks cb = {};
@@ -668,15 +688,20 @@ class Host {
           }
           break;
         }
-        case gpulink::kSurfaceRam:
-          if (!surfaces_in_place_) {
+        case gpulink::kSurfaceRam: {
+          // No inputs selects the original memfd. An explicit 1 asks for the
+          // overflow file, with the two capacities in the same order in both replies.
+          const bool spill = rq.scalars_in == 1 && rq.in[0] == 1;
+          if (!surfaces_in_place_ || (rq.scalars_in && (!spill || !spill_size_))) {
             rp.result = kIOReturnUnsupported;
             break;
           }
-          rp.scalars_out = 1;
+          rp.scalars_out = spill_size_ ? 2 : 1;
           rp.out[0] = ram_size_;
-          pass_fd = ram_fd_;
+          rp.out[1] = spill_size_;
+          pass_fd = spill ? spill_fd_ : ram_fd_;
           break;
+        }
         case gpulink::kSurfaceLock:
           rp.result = surface_lock(fd, static_cast<uint32_t>(rq.in[0]), rq.in[1] != 0);
           break;
@@ -2959,7 +2984,7 @@ class Host {
     // block that is not.
     if (!surfaces_in_place_ || in[3] != 1 || in[5] == 0 || !surface) return kIOReturnUnsupported;
     if (size == 0 || size > kSurfaceSpan || length == 0 || ram_offset % kPage || length % kPage ||
-        ram_offset > ram_size_ || length > ram_size_ - ram_offset)
+        !idroid::SurfaceStore{ram_size_, spill_size_}.contains(ram_offset, length))
       return kIOReturnUnsupported;
     const bool with_layout = struct_in_size >= sizeof(RgfxSurfacePagesLayout);
     std::unique_lock<std::mutex> hold(surface_lock_);
@@ -3008,6 +3033,8 @@ class Host {
       return kIOReturnSuccess;
     }
     SurfaceBlock& b = surfaces_[surface];
+    if (ram_offset >= ram_size_ && ++spill_imports_ == 1)
+      say("first cached surface in shared spill: id %u, %llu bytes", surface, (unsigned long long)length);
     b.surface = surface;
     b.offset = offset;
     b.size = size;
@@ -3711,6 +3738,9 @@ class Host {
 
   int ram_fd_ = -1;        // the surface RAM's file
   uint64_t ram_size_ = 0;  // its bytes, 0 for none
+  int spill_fd_ = -1;
+  uint64_t spill_size_ = 0;
+  uint64_t spill_imports_ = 0;  // under surface_lock_
   bool surfaces_in_place_ = false;
   std::mutex surface_lock_;  // all below; before lock_, and held over no wait for the device
   std::condition_variable surface_changed_;
@@ -3846,6 +3876,7 @@ int main(int argc, char** argv) {
   bool adapt = false;
   uint32_t mode_width = 1170, mode_height = 2532;
   uint64_t surface_ram_mib = 1024;
+  uint64_t surface_spill_mib = 0;
   for (; arg < argc && argv[arg][0] == '-'; arg++) {
     if (!strcmp(argv[arg], "-v")) {
       g_verbose = true;
@@ -3856,6 +3887,8 @@ int main(int argc, char** argv) {
       arg++;
     } else if (!strcmp(argv[arg], "--surface-ram") && arg + 1 < argc) {
       surface_ram_mib = strtoull(argv[++arg], nullptr, 0);
+    } else if (!strcmp(argv[arg], "--surface-spill") && arg + 1 < argc) {
+      surface_spill_mib = strtoull(argv[++arg], nullptr, 0);
     } else if (!strcmp(argv[arg], "--trace")) {
       g_trace = g_verbose = true;
     } else if (!strcmp(argv[arg], "--trace-draws")) {
@@ -3885,13 +3918,14 @@ int main(int argc, char** argv) {
       break;
     }
   }
-  if (argc - arg != 1) {
+  if (argc - arg != 1 || surface_ram_mib > 65536 || surface_spill_mib > 65536) {
     fprintf(stderr,
             "usage: gpu-host [-v] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch]\n"
-            "                [--trace-frames] [--no-frame-hint] [--driver DIR] [--adapt] SOCKET\n"
+            "                [--surface-spill MiB] [--trace-frames] [--no-frame-hint] [--driver DIR] [--adapt] SOCKET\n"
             "  SOCKET           \"@name\" is a socket in the abstract namespace\n"
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
             "                   every surface is copied)\n"
+            "  --surface-spill N  additional sparse file for shared surfaces, in MiB (0: disabled)\n"
             "  --trace          -v, and a line for each command buffer the GPU completed: when it ran, how\n"
             "                   long, its encoders, each render pass's first colour, load, store and draws\n"
             "  --trace-draws    --trace, and in each render pass the fragment function of every pipeline\n"
@@ -3943,7 +3977,7 @@ int main(int argc, char** argv) {
   static Host host;
   static DisplayOut display(say);
   if (relay && !display.start(mode_width, mode_height, relay)) relay = nullptr;
-  if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
+  if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20, surface_spill_mib << 20)) return 1;
   started.store(true);
   std::thread([dump_set] {
     for (int sig;;)

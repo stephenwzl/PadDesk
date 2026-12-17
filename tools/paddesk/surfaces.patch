@@ -1,0 +1,211 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+diff --git a/kernel/gpu.cpp b/kernel/gpu.cpp
+index 2f79a5e..4cee34c 100644
+--- a/kernel/gpu.cpp
++++ b/kernel/gpu.cpp
+@@ -202,8 +202,7 @@ std::vector<int> g_plain;      // idle
+ std::vector<int> g_plain_all;  // includes sockets being connected or waiting for a reply
+
+-// The surface RAM's file here: -1 before the first ask, -2 where the host has none.
++// The process caches both descriptors. A ram_fd of -1 means the first request is pending.
+ std::mutex g_ram_lock;
+-int g_ram_fd = -1;
+-uint64_t g_ram_size = 0;
++SurfaceFiles g_files;
+
+ // This process's client at the host (g_lock).
+@@ -943,30 +942,42 @@ bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t
+ }
+
+-bool surface_ram(int* fd, uint64_t* size) {
+-  if (g_host.empty()) return false;
++SurfaceFiles surface_files() {
++  if (g_host.empty()) return {};
+   std::lock_guard<std::mutex> hold(g_ram_lock);
+-  if (g_ram_fd == -1) {
+-    g_ram_fd = -2;
++  if (g_files.ram_fd != -1) return g_files;
++
++  // Original hosts return only the memfd size. Ask for a second descriptor
++  // only when advertised, checking both replies name the same two ranges.
++  auto get_file = [](bool spill, SurfaceStore* store) {
+     const int link = dial();
+-    if (link >= 0) {
+-      gpulink::Request rq{};
+-      rq.magic = gpulink::kMagic;
+-      rq.op = gpulink::kSurfaceRam;
+-      gpulink::Reply rp{};
+-      std::vector<uint8_t> bytes;
+-      int file = -1;
+-      if (exchange(link, rq, nullptr, rp, bytes, &file) && rp.result == 0 && file >= 0 && rp.out[0] != 0) {
+-        g_ram_fd = file;
+-        g_ram_size = rp.out[0];
+-      } else if (file >= 0) {
+-        ::close(file);
+-      }
+-      ::close(link);
++    if (link < 0) return -2;
++    gpulink::Request rq{};
++    rq.magic = gpulink::kMagic;
++    rq.op = gpulink::kSurfaceRam;
++    if (spill) {
++      rq.scalars_in = 1;
++      rq.in[0] = 1;
+     }
+-  }
+-  if (g_ram_fd < 0) return false;
+-  *fd = g_ram_fd;
+-  *size = g_ram_size;
+-  return true;
++    gpulink::Reply rp{};
++    std::vector<uint8_t> bytes;
++    int file = -1;
++    bool ok = exchange(link, rq, nullptr, rp, bytes, &file);
++    ::close(link);
++    if (ok && rp.result == 0 && file >= 0 && rp.scalars_out && rp.out[0] &&
++        (!spill || (rp.scalars_out == 2 && rp.out[0] == store->ram && rp.out[1] == store->spill))) {
++      *store = {rp.out[0], rp.scalars_out == 2 ? rp.out[1] : 0};
++      return file;
++    }
++    if (file >= 0) ::close(file);
++    return -2;
++  };
++  SurfaceFiles files;
++  files.ram_fd = get_file(false, &files.store);
++  if (files.store.spill) {
++    files.spill_fd = get_file(true, &files.store);
++    if (files.spill_fd < 0) files.store.spill = 0;
++  }
++  g_files = files;
++  return files;
+ }
+
+diff --git a/kernel/gpu.h b/kernel/gpu.h
+index f6cc059..a2a4bac 100644
+--- a/kernel/gpu.h
++++ b/kernel/gpu.h
+@@ -13,4 +13,5 @@
+ //    features, device info, context and completion wait, and nothing the device would carry out.
+ #pragma once
++#include "surface_store.h"
+ #include <cstdint>
+ #include <string>
+@@ -97,12 +98,17 @@ bool present_surface(uint32_t surface, bool* copied = nullptr, uint64_t since_ns
+ // ---- surfaces in place (with a host) -------------------------------------------------------------
+ //
+-// The GPU works on an IOSurface's own pages where they are bytes of the host's surface RAM, one
+-// file every surface is then allocated from (kernel/iosurface.cpp, kernel/gpu_link.h): the
+-// bundle's ask for the surface's block in place carries where the surface lies in it, and the
+-// host's device keeps a copy of the surface in the GPU's memory, which meets the pages at a
+-// CPU's lock of the surface.
+-//
+-// The surface RAM's file, open in this process, and its size: false where the host has none.
+-bool surface_ram(int* fd, uint64_t* size);
++// Both files belong to the same GPU address space. Translate only at mmap/punch
++// time; the surface table and GPU host always exchange full logical offsets.
++struct SurfaceFiles {
++  SurfaceStore store{};
++  int ram_fd = -1, spill_fd = -1;
++  int resolve(uint64_t* at, uint64_t len) const {
++    if (!store.contains(*at, len)) return -1;
++    if (*at < store.ram) return ram_fd;
++    *at -= store.ram;
++    return spill_fd;
++  }
++};
++SurfaceFiles surface_files();
+ // A CPU's lock of surface `id`, one a block in place was asked for: returns once its pages
+ // hold what the GPU drew; a lock that writes has the GPU read them again.
+diff --git a/kernel/iosurface.cpp b/kernel/iosurface.cpp
+index 6ee8f95..fec2e85 100644
+--- a/kernel/iosurface.cpp
++++ b/kernel/iosurface.cpp
+@@ -409,7 +409,6 @@ Surface* find(uint32_t id) {
+ }
+
+-// Room for `len` bytes in the surface RAM of `size` bytes, among the surfaces there (g->lock
+-// held): the lowest that fits, whole pages. False where none does.
+-bool ram_room(uint64_t len, uint64_t size, uint64_t* at) {
++// Pick the first whole-page range in either backing file with g->lock held.
++bool ram_room(uint64_t len, SurfaceStore store, uint64_t* at) {
+   // The parts taken, in order: few enough (kMaxSurfaces) to sort at each create.
+   static thread_local std::vector<std::pair<uint64_t, uint64_t>> taken;
+@@ -418,12 +417,5 @@ bool ram_room(uint64_t len, uint64_t size, uint64_t* at) {
+     if (s.used && s.in_ram) taken.emplace_back(s.ram_at, s.ram_len);
+   std::sort(taken.begin(), taken.end());
+-  uint64_t from = 0;
+-  for (const auto& [start, bytes] : taken) {
+-    if (start >= from && start - from >= len) break;
+-    if (start + bytes > from) from = start + bytes;
+-  }
+-  if (from > size || len > size - from) return false;
+-  *at = from;
+-  return true;
++  return store.place(taken, len, at);
+ }
+
+@@ -482,7 +474,8 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
+   uint64_t len = kStatePage + alloc_size;
+   int fd = -1;
+-  uint64_t ram_size = 0;
++  uint64_t file_at = ram_at;
+   if (in_ram) {
+-    if (!gpu::surface_ram(&fd, &ram_size) || ram_at > ram_size || len > ram_size - ram_at) {
++    fd = gpu::surface_files().resolve(&file_at, len);
++    if (fd < 0) {
+       logf("ikernel: IOSurface %u: no surface RAM here for its %llu bytes at %#llx", id, (unsigned long long)len,
+            (unsigned long long)ram_at);
+@@ -501,5 +494,5 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
+   uint64_t addr = vm::allocate(len, vm::kHeapRangeLo);
+   void* r = addr ? mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd,
+-                        static_cast<off_t>(in_ram ? ram_at : 0))
++                        static_cast<off_t>(in_ram ? file_at : 0))
+                  : MAP_FAILED;
+   if (!in_ram) close(fd);  // (the surface RAM's file is the process's, kept)
+@@ -559,8 +552,15 @@ void drop_global(uint32_t id) {
+   }
+   // Its memory back to the system, and zeros for the surface that takes the part next.
+-  int fd = -1;
+-  uint64_t ram_size = 0;
+-  if (gpu::surface_ram(&fd, &ram_size))
+-    fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, static_cast<off_t>(ram_at), static_cast<off_t>(ram_len));
++  int fd = gpu::surface_files().resolve(&ram_at, ram_len);
++  int rc = -1;
++  if (fd >= 0) {
++    do rc = fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
++                      static_cast<off_t>(ram_at), static_cast<off_t>(ram_len));
++    while (rc < 0 && errno == EINTR);
++  }
++  if (rc != 0) {
++    logf("ikernel: IOSurface %u: cannot discard pages, retaining range", id);
++    return;
++  }
+   shm::Hold h(g->lock);
+   for (auto& s : g->s)
+@@ -901,11 +901,11 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+       uint32_t id = 0;
+       // In the surface RAM where the GPU's host has one with room; a file of its own otherwise.
+-      int ram_fd = -1;
+-      uint64_t ram_size = 0, ram_at = 0;
++      const auto store = gpu::surface_files().store;
++      uint64_t ram_at = 0;
+       const uint64_t ram_len = kStatePage + p.alloc_size;
+-      bool in_ram = gpu::surface_ram(&ram_fd, &ram_size);
++      bool in_ram = store.ram != 0;
+       {
+         shm::Hold h(g->lock);
+-        in_ram = in_ram && ram_room(ram_len, ram_size, &ram_at);
++        in_ram = in_ram && ram_room(ram_len, store, &ram_at);
+         for (auto& s : g->s)
+           if (!s.used) {
+@@ -926,4 +926,10 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+         return kIOReturnNoMemory;
+       }
++      if (!in_ram && store.spill) {
++        static std::atomic<bool> warned{false};
++        if (!warned.exchange(true))
++          logf("ikernel: IOSurface %u: no shared range for %llu bytes, using separate backing",
++               id, (unsigned long long)ram_len);
++      }
+       uint64_t rid = 0x100001000ull + id;
+       memcpy(reinterpret_cast<void*>(l.addr + kStRegistryId), &rid, 8);

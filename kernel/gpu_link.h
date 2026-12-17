@@ -67,13 +67,15 @@ enum Op : uint32_t {
   kPresent = 11,
 
   // Surfaces in place: the GPU works on an IOSurface's own pages (reims-vgpu's surface blocks,
-  // cached), which then are bytes of one file of the host's, the surface RAM, that ikernel
-  // allocates every surface from. A surface block's call (kMethod, the kext's selector 0x109 in
+  // cached), which live in the host's surface RAM or its optional shared spill file.
+  // A surface block's call (kMethod, the kext's selector 0x109 in
   // its six-input form) then carries two inputs more: in[6] the offset of the surface's pixels
   // in the surface RAM and in[7] their length, both whole 16 KiB pages.
   //
-  // The surface RAM: out[0] its size in bytes, the file as SCM_RIGHTS. kIOReturnUnsupported
-  // where the device uses no surface in place. Of no client.
+  // With no inputs, SCM_RIGHTS passes the memfd. out[0] gives its byte count.
+  // A second output advertises the size of the sparse spill file. Ask again with
+  // one input (1) to receive that file instead. Its logical offsets start at out[0].
+  // A request cannot span the two files. Of no client.
   kSurfaceRam = 12,
   // A CPU's lock of the surface in[0] (an IOSurface's id), in[1] nonzero for one that only
   // reads: returns once the surface's pages hold what the GPU drew, and has the GPU read them

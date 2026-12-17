@@ -27,14 +27,19 @@ def prepare(stage):
     shutil.copytree(ROOT / "app", app)
     # Build the pinned kernel and the APK in isolation. Reuse the locally
     # built GPU and guest payloads and keep the signing key across upgrades.
+    host = ROOT / "build/gpu/host/bin/gpu-host"
+    if host.is_file() and b"--surface-spill\0" not in host.read_bytes():
+        raise RuntimeError("Rebuild the PadDesk GPU host with scripts/build-gpu.sh host")
     archive = subprocess.check_output(
         ["git", "archive", KERNEL, "CMakeLists.txt", "kernel", "scripts/build.sh"],
         cwd=ROOT,
     )
     subprocess.run(["tar", "-xf", "-", "-C", stage], input=archive, check=True)
     overlays = ROOT / "tools/paddesk"
-    subprocess.run(["patch", "-p1", "--batch", "-i", overlays / "cli-kernel.patch"],
-                   cwd=stage, check=True)
+    for patch in ("cli-kernel.patch", "surfaces.patch"):
+        subprocess.run(["patch", "-p1", "--batch", "-i", overlays / patch],
+                       cwd=stage, check=True)
+    shutil.copy2(ROOT / "kernel/surface_store.h", stage / "kernel")
     for name in ("pad_sandbox.h", "pad_sandbox.cpp", "pad_script.h"):
         shutil.copy2(overlays / name, stage / "kernel" / name)
     replace(stage / "CMakeLists.txt", "  kernel/proc.cpp",
@@ -75,6 +80,9 @@ def prepare(stage):
             )
         path.write_text(text)
     src = app / "src/dev/idroid/panel"
+    replace(src / "Gpu.java", "cmd.addAll(hostFlags(home));",
+            'if (device == Device.MAC) Collections.addAll(cmd, "--surface-spill", "4096");\n'
+            '                cmd.addAll(hostFlags(home));')
     replace(src / "UpdateSite.java", '"tiann/iDroid"', f'"{REPO}"')
     # Official updates cannot be installed over a differently signed build.
     for name in ("MainActivity.java", "SetupActivity.java"):
@@ -99,7 +107,7 @@ def main():
         env = dict(os.environ)
         env.setdefault("VERSION_NAME", "PadDesk-" + subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip())
-        env.setdefault("VERSION_CODE", "14")
+        env.setdefault("VERSION_CODE", "16")
         subprocess.run(["scripts/build.sh"], cwd=stage, env=env, check=True)
         subprocess.run(["scripts/build-apk.sh"], cwd=stage, env=env, check=True)
         key = ROOT / "build/debug.keystore"
