@@ -119,3 +119,25 @@ grid. Thin dark stripes can persist in the wallpaper beside or above
 the window. One affected build 8 recording had a stripe below the menu
 in all 156 frames. A separate trial disabling the render-area hint alone
 on top of the heap fix produced larger stripes and was discarded.
+
+## Safari page goes black in a large window
+
+On build 14 the Safari toolbar, desktop and a few controls were still
+visible while a solid black rectangle covered most of a sign-in page.
+The window occupied the full width of a 2560 × 1706 desktop. Moving it
+by the toolbar moved the rectangle too. Dragging the top left corner
+inward until the window was about three quarters of the desktop width
+restored the page. Moving it back to the centre preserved the result.
+This keeps the tab and any in-progress sign-in open.
+
+An area average at 140 × 94 gave 65% of the full screen below luma 9
+before resizing and less than 0.1% afterwards. This measure is specific
+to a light page. The GPU host reported cached surfaces with 64-byte
+linear row alignment. The logs showed neither a WebKit GPU abort nor an
+invalid-resource or decode rejection at the time.
+
+This is a recovery procedure. A resize changes the backing size and
+triggers a repaint. To separate the two, test the
+[local repaint fixture](surface-cache-alignment.md) at full width, after
+a small resize, after reducing width to 75%, and again at full width.
+Use test content for recordings and keep sign-in pages out of traces.
