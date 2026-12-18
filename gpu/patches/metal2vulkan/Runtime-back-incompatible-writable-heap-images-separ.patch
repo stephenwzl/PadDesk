@@ -25,10 +25,10 @@ Signed-off-by: Wang Zhilong <10472240+stephenwzl@users.noreply.github.com>
  create mode 100644 crates/metal2vulkan-runtime/src/tests/private_target.rs
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 59712be3e59f59f958fc38453802a9e7259b0bfc..194be29782ecc9176698feac0244f9dfca5c9c35 100644
+index 36547c5a7ca61128ab5e771b78d011ffcd5f2a8b..7307ae189cf429f16e5a16470cddad4c056933a4 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -2541,8 +2541,13 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+@@ -2558,8 +2558,13 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
    `heapTextureSizeAndAlignWithDescriptor:` with the device's own image requirements, not Metal's:
    the size rounded up to, and the alignment raised to, the device's `bufferImageGranularity`, so
    a buffer placed by the same answers never shares a granularity page with the texture. The
@@ -109,10 +109,10 @@ index 0000000000000000000000000000000000000000..3a97b62499aeba1cd96e34288b992028
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index bcbb44125c451115d92f57c64fa8d33d14421a58..ec3a5c8017f0023edfeac32e1e897bcde98a5038 100644
+index 69a98f1098a39600e8403da92ef0e63f56ef7ffc..dcf718cdd2e841bffe76e21c69388a16e5792f8b 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -1669,7 +1669,9 @@ impl Device {
+@@ -1743,7 +1743,9 @@ impl Device {
      /// rounded up to, and the alignment raised to, the device's buffer-image granularity, so that
      /// a buffer placed by the same answers never shares a granularity page with the texture.
      ///
@@ -123,7 +123,7 @@ index bcbb44125c451115d92f57c64fa8d33d14421a58..ec3a5c8017f0023edfeac32e1e897bcd
      /// ([`Device::has_unified_memory`]), a texture whose image does not take the Shared memory type
      /// is sized here and refused where it is placed in a Shared heap; elsewhere a Shared heap's
      /// texture is an image of its own, placed in the heap by these answers
-@@ -1683,7 +1685,7 @@ impl Device {
+@@ -1757,7 +1759,7 @@ impl Device {
      /// Err: as [`Device::new_texture`], but for the index and allocation errors, and, for a
      /// texture buffer, as [`Buffer::new_texture`], but for the index and the buffer's layout;
      /// [`Gap::HeapTexture`] for an image the device requires an allocation of its own for, or
@@ -132,7 +132,7 @@ index bcbb44125c451115d92f57c64fa8d33d14421a58..ec3a5c8017f0023edfeac32e1e897bcd
      pub fn heap_texture_size_and_align(
          &self,
          descriptor: &TextureDescriptor,
-@@ -1691,9 +1693,28 @@ impl Device {
+@@ -1765,9 +1767,28 @@ impl Device {
          if descriptor.texture_type == TextureType::TextureBuffer {
              return self.heap_texels_fit(descriptor);
          }
@@ -163,7 +163,7 @@ index bcbb44125c451115d92f57c64fa8d33d14421a58..ec3a5c8017f0023edfeac32e1e897bcd
      }
  
      /// The memory requirements of the device's image of `descriptor`, and whether the device
-@@ -1899,7 +1920,10 @@ impl Device {
+@@ -1973,7 +1994,10 @@ impl Device {
      /// The heap's block is Private or Shared, as Metal's heap is: in either, the image is the
      /// device's optimal one. In a Private heap, and in a Shared heap on a device with unified
      /// memory ([`Device::has_unified_memory`]: an integrated GPU or a CPU device), it is bound in
@@ -175,7 +175,7 @@ index bcbb44125c451115d92f57c64fa8d33d14421a58..ec3a5c8017f0023edfeac32e1e897bcd
      /// device reaches across its bus, a Shared heap's texture is an image of its own in device
      /// memory, as [`Device::new_texture`] makes one, and its range in the heap is left unused:
      /// it allocates, it aliases nothing in the heap, and its bytes are its own, not zeroed, as
-@@ -1933,7 +1957,7 @@ impl Device {
+@@ -2007,7 +2031,7 @@ impl Device {
      /// `Device::import_dma_buf` and `Device::import_dma_bufs`; on a device without it, a texture in
      /// an imported block, a Shared one, is an image of its own as in any Shared heap), or an image
      /// the device requires an allocation of its own for or that does not take the memory type of
@@ -184,7 +184,7 @@ index bcbb44125c451115d92f57c64fa8d33d14421a58..ec3a5c8017f0023edfeac32e1e897bcd
      /// as [`Device::heap_texture_size_and_align`]); [`Refusal::HeapTexturePlace`] for a heap range
      /// that leaves its block, or a texture that does not fit in the heap at `offset` or is not
      /// aligned there as the device requires ([`Device::heap_texture_size_and_align`]). A
-@@ -1983,7 +2007,8 @@ impl Device {
+@@ -2057,7 +2081,8 @@ impl Device {
      /// The source of a texture placed at `offset` in `heap`: the heap's block, which the consumer
      /// holds and which is a Private or Shared block of the pool's memory. On a device without
      /// unified memory (rule 2's unified-memory query, [`Device::has_unified_memory`]), a Shared
@@ -194,7 +194,7 @@ index bcbb44125c451115d92f57c64fa8d33d14421a58..ec3a5c8017f0023edfeac32e1e897bcd
      /// query's answers ([`Device::heap_texture_size_and_align`]) as an image in the heap's memory
      /// is against its own. A `Memoryless` descriptor's is an image of its own in any heap, at any
      /// offset, its place unchecked, as plain Metal's takes none of its heap.
-@@ -2016,6 +2041,13 @@ impl Device {
+@@ -2090,6 +2115,13 @@ impl Device {
                  pixel_format: descriptor.pixel_format,
              }));
          }
@@ -208,7 +208,7 @@ index bcbb44125c451115d92f57c64fa8d33d14421a58..ec3a5c8017f0023edfeac32e1e897bcd
          Ok(Source::Heap(block, heap, offset))
      }
  
-@@ -2410,7 +2442,8 @@ impl Device {
+@@ -2487,7 +2519,8 @@ impl Device {
                  )
              }
              // An image of its own in device memory (`heap_source`): a Shared heap's on a device
@@ -218,7 +218,7 @@ index bcbb44125c451115d92f57c64fa8d33d14421a58..ec3a5c8017f0023edfeac32e1e897bcd
              // block, as one in it does.
              Source::HeapOwn(block, _) => (Bind::Pooled, Some(Under::Heap { block, at: None })),
              Source::Over(..)
-@@ -5704,7 +5737,8 @@ enum Source<'a> {
+@@ -5972,7 +6005,8 @@ enum Source<'a> {
      /// A block, a heap's range of it, and the texture's offset in the heap.
      Heap(Arc<Block>, HeapRange, u64),
      /// A heap's block and range, for an image of its own in device memory: a Shared heap's on a
@@ -228,7 +228,7 @@ index bcbb44125c451115d92f57c64fa8d33d14421a58..ec3a5c8017f0023edfeac32e1e897bcd
      /// ([`Device::new_heap_texture`]).
      HeapOwn(Arc<Block>, HeapRange),
      /// A buffer, the texture's offset in it, its rows' pitch, and what the making does where the
-@@ -5807,11 +5841,28 @@ fn heap_fit(
+@@ -6087,11 +6121,28 @@ fn heap_fit(
              pixel_format: d.pixel_format,
          }));
      }
@@ -260,24 +260,24 @@ index bcbb44125c451115d92f57c64fa8d33d14421a58..ec3a5c8017f0023edfeac32e1e897bcd
  }
  
  /// The memory requirements of the device's image of `d`, `shape` and `plan`, and whether the device
-@@ -10751,3 +10802,7 @@ mod listed_tests;
- #[cfg(test)]
- #[path = "tests/sampled_view.rs"]
- mod sampled_view_tests;
+@@ -11338,3 +11389,7 @@ mod explicit_in_block_tests {
+         ));
+     }
+ }
 +
 +#[cfg(test)]
 +#[path = "tests/private_target.rs"]
 +mod private_target_tests;
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 92c5d2f5440199c069820f272a728a004e1275a0..6c752cc88ccc166b430c39efeb2a22891d02d3ec 100644
+index 0c946563ba82eeb5af50c12c2e3fe4ddeab3ec10..206ba7245e1575609063d1ef7f4b7934222cfb55 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 633;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 636;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2627;
-+pub const RUNTIME_VERSION: u32 = 2628;
+-pub const RUNTIME_VERSION: u32 = 2633;
++pub const RUNTIME_VERSION: u32 = 2634;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

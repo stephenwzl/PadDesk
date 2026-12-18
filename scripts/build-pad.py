@@ -10,8 +10,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "dev.paddesk.app"
 LABEL = "PadDesk"
-# The macOS volume prepared by v0.9 reaches login with this kernel.
-KERNEL = "aece28c4397b62867bc1e15aee2493803c16ffad"
 REPO = "stephenwzl/PadDesk"
 
 
@@ -25,40 +23,26 @@ def replace(path, old, new):
 def prepare(stage):
     app = stage / "app"
     shutil.copytree(ROOT / "app", app)
-    # Build the pinned kernel and the APK in isolation. Reuse the locally
-    # built GPU and guest payloads and keep the signing key across upgrades.
-    host = ROOT / "build/gpu/host/bin/gpu-host"
-    if host.is_file() and b"--surface-spill\0" not in host.read_bytes():
-        raise RuntimeError("Rebuild the PadDesk GPU host with scripts/build-gpu.sh host")
-    archive = subprocess.check_output(
-        ["git", "archive", KERNEL, "CMakeLists.txt", "kernel", "scripts/build.sh"],
-        cwd=ROOT,
-    )
-    subprocess.run(["tar", "-xf", "-", "-C", stage], input=archive, check=True)
+    # Keep the kernel, display, GPU and guest bridges on this checkout's ABI.
+    # Only PadDesk-specific packaging and command isolation run in the stage.
+    shutil.copytree(ROOT / "kernel", stage / "kernel")
+    shutil.copy2(ROOT / "CMakeLists.txt", stage)
+    (stage / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts/build.sh", stage / "scripts")
     overlays = ROOT / "tools/paddesk"
-    for patch in ("cli-kernel.patch", "surfaces.patch", "vm-reclaim.patch",
-                  "null-path.patch", "volume-path.patch", "mmap-tail.patch",
-                  "disk-media.patch", "vm-wrap.patch", "pty.patch", "exit-status.patch"):
-        subprocess.run(["patch", "-p1", "--batch", "-i", overlays / patch],
-                       cwd=stage, check=True)
-    shutil.copy2(ROOT / "kernel/surface_store.h", stage / "kernel")
-    for name in ("pty.h", "host_fd.h", "trace_fd.cpp"):
-        shutil.copy2(ROOT / "kernel" / name, stage / "kernel")
-    replace(stage / "CMakeLists.txt", "  kernel/main.cpp",
-            "  kernel/main.cpp\n  kernel/trace_fd.cpp")
-    replace(stage / "CMakeLists.txt", "target_link_options(ikernel PRIVATE -static)",
-            "target_link_options(ikernel PRIVATE -static -Wl,--wrap=__open_2)")
-    for name in ("pad_sandbox.h", "pad_sandbox.cpp", "pad_script.h"):
+    subprocess.run(["patch", "-p1", "--batch", "-F", "0", "-i", overlays / "cli-kernel.patch"],
+                   cwd=stage, check=True)
+    for name in ("pad_sandbox.h", "pad_sandbox.cpp"):
         shutil.copy2(overlays / name, stage / "kernel" / name)
     replace(stage / "CMakeLists.txt", "  kernel/proc.cpp",
             "  kernel/proc.cpp\n  kernel/pad_sandbox.cpp")
-    # The v0.9 loader enters a new image in-process for execve and posix_spawn.
+    # The loader enters a new image in-process for execve and posix_spawn.
     proc = stage / "kernel/proc.cpp"
     shutil.copy2(ROOT / "tools/paddesk/exec_pipes.h", proc.parent)
     replace(proc, '#include "proc.h"', '#include "proc.h"\n#include "exec_pipes.h"')
     hook = "  trap::necp_reset(trap::NecpReset::Exec);"
     if proc.read_text().count(hook) != 2:
-        raise RuntimeError("Expected both exec paths in the pinned kernel")
+        raise RuntimeError("Expected both exec paths in the kernel")
     replace(proc, hook, hook + "\n  close_exec_pipes();")
     for name in ("build-apk.sh", "build-fwprep.sh"):
         shutil.copy2(ROOT / "scripts" / name, stage / "scripts" / name)
@@ -72,10 +56,7 @@ def prepare(stage):
             (build / path.name).symlink_to(path)
     if (ROOT / "build/debug.keystore").is_file():
         shutil.copy2(ROOT / "build/debug.keystore", build / "debug.keystore")
-    # The relay and the app JNI share the current display protocol. The
-    # pinned kernel has no dependency on their header.
-    for name in ("kernel/display_link.h", "tools/display-relay.c"):
-        shutil.copy2(ROOT / name, stage / name)
+    shutil.copy2(ROOT / "tools/display-relay.c", stage / "tools")
     replace(stage / "kernel/display_link.h", '"idroid-display"', '"paddesk-display"')
     replace(app / "jni/display.c", "Java_dev_idroid_panel_", "Java_dev_paddesk_app_")
     for path in [*app.rglob("*.java"), *app.rglob("*.xml")]:
@@ -115,7 +96,7 @@ def main():
         env = dict(os.environ)
         env.setdefault("VERSION_NAME", "PadDesk-" + subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip())
-        env.setdefault("VERSION_CODE", "25")
+        env.setdefault("VERSION_CODE", "27")
         subprocess.run(["scripts/build.sh"], cwd=stage, env=env, check=True)
         subprocess.run(["scripts/build-apk.sh"], cwd=stage, env=env, check=True)
         key = ROOT / "build/debug.keystore"

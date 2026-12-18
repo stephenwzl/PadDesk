@@ -464,23 +464,15 @@ Surface* find(uint32_t id) {
   return nullptr;
 }
 
-// Room for `len` bytes in the surface RAM of `size` bytes, among the surfaces there (g->lock
-// held): the lowest that fits, whole pages. False where none does.
-bool ram_room(uint64_t len, uint64_t size, uint64_t* at) {
+// Pick the first whole-page range in either backing file with g->lock held.
+bool ram_room(uint64_t len, SurfaceStore store, uint64_t* at) {
   // The parts taken, in order: few enough (kMaxSurfaces) to sort at each create.
   static thread_local std::vector<std::pair<uint64_t, uint64_t>> taken;
   taken.clear();
   for (const auto& s : g->s)
     if (s.used && s.in_ram) taken.emplace_back(s.ram_at, s.ram_len);
   std::sort(taken.begin(), taken.end());
-  uint64_t from = 0;
-  for (const auto& [start, bytes] : taken) {
-    if (start >= from && start - from >= len) break;
-    if (start + bytes > from) from = start + bytes;
-  }
-  if (from > size || len > size - from) return false;
-  *at = from;
-  return true;
+  return store.place(taken, len, at);
 }
 
 // This process's mapping of surface id, as it is now.
@@ -656,9 +648,10 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
   char f[path::kMax + 64];
   uint64_t len = kStatePage + alloc_size;
   int fd = -1;
-  uint64_t ram_size = 0;
+  uint64_t file_at = ram_at;
   if (in_ram) {
-    if (!gpu::surface_ram(&fd, &ram_size) || ram_at > ram_size || len > ram_size - ram_at) {
+    fd = gpu::surface_files().resolve(&file_at, len);
+    if (fd < 0) {
       logf("ikernel: IOSurface %u: no surface RAM here for its %llu bytes at %#llx", id, (unsigned long long)len,
            (unsigned long long)ram_at);
       return false;
@@ -675,7 +668,7 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
   }
   uint64_t addr = vm::allocate(len, vm::kHeapRangeLo);
   void* r = addr ? mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd,
-                        static_cast<off_t>(in_ram ? ram_at : 0))
+                        static_cast<off_t>(in_ram ? file_at : 0))
                  : MAP_FAILED;
   if (!in_ram) close(fd);  // (the surface RAM's file is the process's, kept)
   if (r == MAP_FAILED) {
@@ -756,10 +749,17 @@ void drop_global(uint32_t id) {
     return;
   }
   // Its memory back to the system, and zeros for the surface that takes the part next.
-  int fd = -1;
-  uint64_t ram_size = 0;
-  if (gpu::surface_ram(&fd, &ram_size))
-    fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, static_cast<off_t>(ram_at), static_cast<off_t>(ram_len));
+  int fd = gpu::surface_files().resolve(&ram_at, ram_len);
+  int rc = -1;
+  if (fd >= 0) {
+    do rc = fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+                      static_cast<off_t>(ram_at), static_cast<off_t>(ram_len));
+    while (rc < 0 && errno == EINTR);
+  }
+  if (rc != 0) {
+    logf("ikernel: IOSurface %u: cannot discard pages, retaining range", id);
+    return;
+  }
   shm::Hold h(g->lock);
   for (auto& s : g->s)
     if (s.used && s.dying && s.id == id) s.used = false;
@@ -790,9 +790,15 @@ void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& ou
   b[0x63] = p.element_height;
   u32(0x64, p.cache_mode);
   u64(0x78, 0x100001000ull + id);  // trace id
-  for (uint32_t i = 0; i < p.plane_count; ++i) {
+  for (uint32_t i = 0; i < n; ++i) {
     size_t o = 0x88 + i * 0x98ull;
     const Plane& pl = p.planes[i];
+    // IOSurfaceRoot on macOS 27 returns top-level edges in record zero even with no planes.
+    u32(o + 0x88, pl.ext_right);
+    u32(o + 0x8c, pl.ext_bottom);
+    u32(o + 0x90, pl.ext_left);
+    u32(o + 0x94, pl.ext_top);
+    if (!p.plane_count) break;
     u64(o + 0x00, pl.width);
     u64(o + 0x08, pl.height);
     u64(o + 0x10, pl.base);
@@ -802,11 +808,6 @@ void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& ou
     u16(o + 0x30, pl.bytes_per_element);
     b[o + 0x32] = pl.element_width;
     b[o + 0x33] = pl.element_height;
-    // Plane record stores extended pixels in right, bottom, left, top order.
-    u32(o + 0x88, pl.ext_right);
-    u32(o + 0x8c, pl.ext_bottom);
-    u32(o + 0x90, pl.ext_left);
-    u32(o + 0x94, pl.ext_top);
   }
 }
 
@@ -826,9 +827,9 @@ void* map_state_page(uint32_t id, bool in_ram, uint64_t ram_at) {
   int fd = -1;
   uint64_t off = 0;
   if (in_ram) {
-    uint64_t ram_size = 0;
-    if (!gpu::surface_ram(&fd, &ram_size) || ram_at > ram_size || kStatePage > ram_size - ram_at) return nullptr;
     off = ram_at;
+    fd = gpu::surface_files().resolve(&off, kStatePage);
+    if (fd < 0) return nullptr;
   } else {
     char f[path::kMax + 64];
     file_of(id, f, sizeof f);
@@ -949,6 +950,7 @@ void compress_normalize(Props& p) {
     }
     p.pixel_format = linear_fmt;
     p.plane_count = 0;
+    p.planes[0] = {};
     p.offset = 0;
     p.bytes_per_row = 0;
     p.alloc_size = 0;
@@ -1145,10 +1147,9 @@ void after_fork(bool child) {
 
 void reset_after_fork() {
   // Held, perhaps, by another thread on execve (which does not run before_fork).
-  // Never call vm::release() here: inherited VM/memobj locks are not reset until
-  // trap::reset_sync_after_fork(), and spawn/exec paths drop the address space in reset().
+  // Fork orphans are collected in after_fork(true) with pre-reserved capacity, and
+  // spawn/exec paths drop the address space in reset(); do not touch g_local here.
   new (&g_local_lock) std::mutex();
-  collect_fork_orphans_locked();
   g_fails_logged = 0;
   g_fallbacks_logged = 0;
 }
@@ -1232,13 +1233,13 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       }
       uint32_t id = 0;
       // In the surface RAM where the GPU's host has one with room; a file of its own otherwise.
-      int ram_fd = -1;
-      uint64_t ram_size = 0, ram_at = 0;
+      const auto store = gpu::surface_files().store;
+      uint64_t ram_at = 0;
       const uint64_t ram_len = kStatePage + p.alloc_size;
-      bool in_ram = gpu::surface_ram(&ram_fd, &ram_size);
+      bool in_ram = store.ram != 0;
       {
         shm::Hold h(g->lock);
-        in_ram = in_ram && ram_room(ram_len, ram_size, &ram_at);
+        in_ram = in_ram && ram_room(ram_len, store, &ram_at);
         for (auto& s : g->s)
           if (!s.used) {
             id = g->next_id++;
@@ -1256,6 +1257,12 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
         drop_global(id);
         create_failed("cannot map its memory", p, kIOReturnNoMemory);
         return kIOReturnNoMemory;
+      }
+      if (!in_ram && store.spill) {
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true))
+          logf("ikernel: IOSurface %u: no shared range for %llu bytes, using separate backing",
+               id, (unsigned long long)ram_len);
       }
       uint64_t rid = 0x100001000ull + id;
       memcpy(reinterpret_cast<void*>(l.addr + kStRegistryId), &rid, 8);
@@ -1505,6 +1512,15 @@ bool hold(uint32_t id, Props* layout_out, void** base) {
 
 void unhold(uint32_t id) {
   if (detach(id)) drop_global(id);
+}
+
+bool ram_pixels(uint32_t id, uint64_t base, uint64_t length, uint64_t* at) {
+  Local l;
+  if (!local(id, &l) || !l.in_ram || base < l.addr + kStatePage || length > l.len ||
+      base - l.addr > l.len - length)
+    return false;
+  *at = l.ram_at + (base - l.addr);
+  return true;
 }
 
 bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length) {

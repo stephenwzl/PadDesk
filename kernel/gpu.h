@@ -13,10 +13,12 @@
 //    features, device info, context and completion wait, and nothing the device would carry out.
 #pragma once
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "gpu_link.h"
+#include "surface_store.h"
 
 namespace idroid::gpu {
 
@@ -33,6 +35,10 @@ bool use_record(const char* host_path);
 bool use_host(const char* socket_path);
 // Whether there is a device: the registry has the accelerator only then.
 bool present();
+// A recorded accelerator can be enumerated but cannot execute Metal blits.
+bool has_host();
+// The immutable boot-time liveness descriptor, inherited by guest forks.
+bool is_host_pidfd(int fd);
 // --gpu-only NAME (repeatable): only these programs may see an accelerator.
 void allow_only(const char* program);
 bool restricted();
@@ -50,7 +56,8 @@ int32_t open(uint32_t type);
 void close(uint32_t type);
 // Forgets this process's context (exec: the address space is gone).
 void reset();
-// Keep clientless socket ownership stable across the host fork, including calls in flight.
+// Keep clientless sockets and the surface RAM descriptor stable across
+// the host fork. Acquire after the IOSurface local lock.
 void before_fork();
 void after_fork(bool child);
 // In a fork's child: the parent's client and context are not its own.
@@ -59,8 +66,8 @@ void reset_after_fork();
 // A user-client method on a connection of `type`. struct_out_max is the size the caller
 // gave for its struct output. Returns an IOReturn; out keeps the count asked for,
 // struct_out is resized to the bytes produced.
-int32_t method(uint32_t type, uint32_t selector, const std::vector<uint64_t>& in,
-               const std::string& struct_in, uint64_t struct_out_max, std::vector<uint64_t>& out,
+int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
+               const std::string& struct_in, uint64_t struct_out_max, std::span<uint64_t> out,
                std::vector<uint8_t>& struct_out);
 
 // ---- shared events across processes (with a host) ------------------------------------------------
@@ -76,8 +83,8 @@ inline constexpr uint64_t kEventPortTag = 1ull << 63;
 // A new port's name, 0 where the device makes none.
 uint64_t event_port_open();
 // A call on the port `name`. Returns an IOReturn; out keeps the count asked for.
-int32_t event_method(uint64_t name, uint32_t selector, const std::vector<uint64_t>& in,
-                     std::vector<uint64_t>& out);
+int32_t event_method(uint64_t name, uint32_t selector, std::span<const uint64_t> in,
+                     std::span<uint64_t> out);
 // The port's last send right is gone. Called with the IPC tables locked: the host hears of
 // it at this or another process's next call.
 void event_port_gone(uint64_t name);
@@ -93,24 +100,45 @@ void event_signal(uint64_t name, uint64_t value);
 // asked for): the picture is in the display's own buffer, and the surface may be drawn into
 // again though it is what the screen shows. `since_ns` (CLOCK_MONOTONIC), where nonzero, is when
 // the compositor gave the swap, and `period_ns` the panel's refresh period, which the host times
-// its part of the frame against (kernel/gpu_link.h's kPresent).
-bool present_surface(uint32_t surface, bool* copied = nullptr, uint64_t since_ns = 0, uint64_t period_ns = 0);
+// its part of the frame against (kernel/gpu_link.h's kPresent). `swap`, where nonzero, is the
+// swap's id, which shown() names it by once it is on the screen. `not_before_ns`
+// (CLOCK_MONOTONIC), where nonzero, is the time the screen is not to show the picture before
+// (kernel/frame_pace.h).
+bool present_surface(uint32_t surface, bool* copied = nullptr, uint64_t since_ns = 0, uint64_t period_ns = 0,
+                     uint32_t swap = 0, uint64_t not_before_ns = 0);
+// A swap the screen has shown (kernel/gpu_link.h's kShown): the id its present gave, when its
+// picture was on the glass (CLOCK_MONOTONIC nanoseconds) and how long before that the screen's
+// compositor took it (0: not known).
+using Shown = gpulink::Shown;
+// Waits up to `timeout_ms` for swaps the screen has shown and writes up to `max` of them, oldest
+// first, on a connection of the calling thread's own (`*link`, -1 before the first call; the
+// caller closes it): how many, 0 after the wait; -1 where no host answers (there is none, or it
+// is gone), -2 where the host tells of no swap (it has no display of its own, or is from before
+// kShown).
+int shown(int* link, Shown* out, int max, uint32_t timeout_ms, unsigned feedback);
 
-// The single-layer case with no outstanding release from the previous swap.
+// The single-layer case with no outstanding release from the previous swap. `swap` and
+// `not_before_ns` as present_surface's.
 gpulink::SwapResult swap_surface(uint32_t surface, uint64_t since_ns, uint64_t period_ns,
                                  uint64_t wait_name, uint64_t wait_value, uint32_t timeout_ms,
-                                 uint64_t signal_name, uint64_t signal_value);
+                                 uint64_t signal_name, uint64_t signal_value, uint32_t swap = 0,
+                                 uint64_t not_before_ns = 0);
 
 // ---- surfaces in place (with a host) -------------------------------------------------------------
 //
-// The GPU works on an IOSurface's own pages where they are bytes of the host's surface RAM, one
-// file every surface is then allocated from (kernel/iosurface.cpp, kernel/gpu_link.h): the
-// bundle's ask for the surface's block in place carries where the surface lies in it, and the
-// host's device keeps a copy of the surface in the GPU's memory, which meets the pages at a
-// CPU's lock of the surface.
-//
-// The surface RAM's file, open in this process, and its size: false where the host has none.
-bool surface_ram(int* fd, uint64_t* size);
+// Logical offsets include one optional shared overflow file. Translate them
+// only at the file boundary so the host and all processes agree on the range.
+struct SurfaceFiles {
+  SurfaceStore store{};
+  int ram_fd = -1, spill_fd = -1;
+  int resolve(uint64_t* at, uint64_t len) const {
+    if (!store.contains(*at, len)) return -1;
+    if (*at < store.ram) return ram_fd;
+    *at -= store.ram;
+    return spill_fd;
+  }
+};
+SurfaceFiles surface_files();
 // A CPU's lock of surface `id`, one a block in place was asked for: returns once its pages
 // hold what the GPU drew; a lock that writes has the GPU read them again.
 void surface_lock(uint32_t id, bool read_only);
