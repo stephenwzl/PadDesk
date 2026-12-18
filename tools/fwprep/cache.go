@@ -806,11 +806,17 @@ var macCodePatches = []codePatch{
 	{addr: macNativeGlyphAddr, sum: "e10ae31aa3d6786c60df39869a99d9d07b89b7a79a6041fd6940598a83edd1a0", words: []uint32{0x5280001A}},
 }
 
+// The same flag's check in macOS 27.3 (26C62).
+var macCodePatches273 = []codePatch{
+	{addr: 0x181EABF74, sum: "5c4a9144b7ee287ace9384111569b99e97f5eabe5325dab102668fc5f5020ede", words: []uint32{0x52800008}},
+}
+
 // The patches of the caches that have their own, by the UUID in the main file's header;
 // every other cache gets codePatches, which fail on a cache they were not made for.
 var patchesByCache = map[string][]codePatch{
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
+	"e5c038ad820a3cd0b4ac962803b1edb0": macCodePatches273,
 }
 
 // Caches whose own patches are CPU-only GPU disables that ikernel restores when a GPU is

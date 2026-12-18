@@ -9,12 +9,15 @@ import (
 	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -2121,6 +2124,52 @@ func preferMacLoginJPEG(root string) error {
 	return os.Rename(heic, backup)
 }
 
+// macVersion is the version and build of the macOS in root, such as 27.3 and 26C62.
+func macVersion(root string) (version, build string, err error) {
+	b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"))
+	if err != nil {
+		return "", "", err
+	}
+	var sv struct{ ProductVersion, ProductBuildVersion string }
+	if _, err := plist.Unmarshal(b, &sv); err != nil {
+		return "", "", fmt.Errorf("SystemVersion.plist: %w", err)
+	}
+	if sv.ProductVersion == "" || sv.ProductBuildVersion == "" {
+		return "", "", errors.New("SystemVersion.plist: no version or build")
+	}
+	return sv.ProductVersion, sv.ProductBuildVersion, nil
+}
+
+// macVersionStamps are the numbers loginwindow keeps of a version and a build. A version has
+// a byte for each of its parts from the top: 27.2.1 is 0x1b020100. A build has the first
+// number from bit 21, the letter (A is 0) from bit 16 and the last number from bit 5.
+func macVersionStamps(version, build string) (uint32, uint32, error) {
+	parts := strings.Split(version, ".")
+	if len(parts) > 4 {
+		return 0, 0, fmt.Errorf("unexpected macOS version %q", version)
+	}
+	var v uint32
+	for i, p := range parts {
+		n, err := strconv.ParseUint(p, 10, 8)
+		if err != nil {
+			return 0, 0, fmt.Errorf("unexpected macOS version %q", version)
+		}
+		v |= uint32(n) << (24 - 8*i)
+	}
+	m := macBuild.FindStringSubmatch(build)
+	if m == nil {
+		return 0, 0, fmt.Errorf("unexpected macOS build %q", build)
+	}
+	major, _ := strconv.ParseUint(m[1], 10, 11)
+	number, err := strconv.ParseUint(m[3], 10, 11)
+	if err != nil {
+		return 0, 0, fmt.Errorf("unexpected macOS build %q", build)
+	}
+	return v, uint32(major)<<21 | uint32(m[2][0]-'A')<<16 | uint32(number)<<5, nil
+}
+
+var macBuild = regexp.MustCompile(`^([0-9]{1,3})([A-Z])([0-9]{1,4})[a-z]?$`)
+
 // prepareMacOSData initializes a macOS root extracted from an IPSW so it boots directly to the
 // macOS LoginWindow and Aqua desktop for user "darwin" (password "darwin").
 func prepareMacOSData(root string) error {
@@ -2291,12 +2340,20 @@ func prepareMacOSData(root string) error {
 	// 4. First-login preferences (seeded only when absent so re-running fwprep data preserves
 	// user password, login settings, and Dock customizations), plus repeatable system flags.
 	prefsDir := filepath.Join(root, "Users/darwin/Library/Preferences")
+	version, build, err := macVersion(root)
+	if err != nil {
+		return err
+	}
+	versionStamp, buildStamp, err := macVersionStamps(version, build)
+	if err != nil {
+		return err
+	}
 	lw := map[string]any{
-		"SystemVersionStampAsNumber": 453116160,
-		"BuildVersionStampAsNumber":  54595680,
-		"SystemVersionStampAsString": "27.2.1",
-		"BuildVersionStampAsString":  "26B131",
-		"MiniBuddyLaunchedForBuild":  "26B131",
+		"SystemVersionStampAsNumber": versionStamp,
+		"BuildVersionStampAsNumber":  buildStamp,
+		"SystemVersionStampAsString": version,
+		"BuildVersionStampAsString":  build,
+		"MiniBuddyLaunchedForBuild":  build,
 	}
 	if err := writePlistIfMissing(filepath.Join(prefsDir, "loginwindow.plist"), lw); err != nil {
 		return err
@@ -2314,8 +2371,8 @@ func prepareMacOSData(root string) error {
 		"DidSeeScreenTime":            true,
 		"DidSeeSiriSetup":             true,
 		"DidSeeTouchIDSetup":          true,
-		"LastSeenBuddyBuildVersion":   "26B131",
-		"LastSeenCloudProductVersion": "27.2.1",
+		"LastSeenBuddyBuildVersion":   build,
+		"LastSeenCloudProductVersion": version,
 		"RunNonInteractive":           true,
 	}
 	if err := writePlistIfMissing(filepath.Join(prefsDir, "com.apple.SetupAssistant.plist"), sa); err != nil {
