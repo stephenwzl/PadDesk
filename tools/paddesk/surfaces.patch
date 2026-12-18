@@ -3,7 +3,11 @@ diff --git a/kernel/gpu.cpp b/kernel/gpu.cpp
 index 2f79a5e..4cee34c 100644
 --- a/kernel/gpu.cpp
 +++ b/kernel/gpu.cpp
-@@ -202,8 +202,7 @@ std::vector<int> g_plain;      // idle
+@@ -24,2 +24,3 @@
+ #include "gpu_link.h"
++#include "host_fd.h"
+ #include "iosurface.h"
+@@ -202,8 +203,7 @@ std::vector<int> g_plain;      // idle
  std::vector<int> g_plain_all;  // includes sockets being connected or waiting for a reply
 
 -// The surface RAM's file here: -1 before the first ask, -2 where the host has none.
@@ -14,7 +18,7 @@ index 2f79a5e..4cee34c 100644
 +SurfaceFiles g_files;
 
  // This process's client at the host (g_lock).
-@@ -943,30 +942,42 @@ bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t
+@@ -943,30 +943,44 @@ bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t
  }
 
 -bool surface_ram(int* fd, uint64_t* size) {
@@ -64,6 +68,8 @@ index 2f79a5e..4cee34c 100644
 +    ::close(link);
 +    if (ok && rp.result == 0 && file >= 0 && rp.scalars_out && rp.out[0] &&
 +        (!spill || (rp.scalars_out == 2 && rp.out[0] == store->ram && rp.out[1] == store->spill))) {
++      file = keep_host_fd(file);
++      if (file < 0) return -2;
 +      *store = {rp.out[0], rp.scalars_out == 2 ? rp.out[1] : 0};
 +      return file;
 +    }

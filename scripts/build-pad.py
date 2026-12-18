@@ -42,7 +42,12 @@ def prepare(stage):
         subprocess.run(["patch", "-p1", "--batch", "-i", overlays / patch],
                        cwd=stage, check=True)
     shutil.copy2(ROOT / "kernel/surface_store.h", stage / "kernel")
-    shutil.copy2(ROOT / "kernel/pty.h", stage / "kernel")
+    for name in ("pty.h", "host_fd.h", "trace_fd.cpp"):
+        shutil.copy2(ROOT / "kernel" / name, stage / "kernel")
+    replace(stage / "CMakeLists.txt", "  kernel/main.cpp",
+            "  kernel/main.cpp\n  kernel/trace_fd.cpp")
+    replace(stage / "CMakeLists.txt", "target_link_options(ikernel PRIVATE -static)",
+            "target_link_options(ikernel PRIVATE -static -Wl,--wrap=__open_2)")
     for name in ("pad_sandbox.h", "pad_sandbox.cpp", "pad_script.h"):
         shutil.copy2(overlays / name, stage / "kernel" / name)
     replace(stage / "CMakeLists.txt", "  kernel/proc.cpp",
@@ -110,7 +115,7 @@ def main():
         env = dict(os.environ)
         env.setdefault("VERSION_NAME", "PadDesk-" + subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip())
-        env.setdefault("VERSION_CODE", "23")
+        env.setdefault("VERSION_CODE", "24")
         subprocess.run(["scripts/build.sh"], cwd=stage, env=env, check=True)
         subprocess.run(["scripts/build-apk.sh"], cwd=stage, env=env, check=True)
         key = ROOT / "build/debug.keystore"

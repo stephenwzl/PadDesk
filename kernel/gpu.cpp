@@ -22,6 +22,7 @@
 
 #include "fileport.h"
 #include "gpu_link.h"
+#include "host_fd.h"
 #include "iosurface.h"
 #include "log.h"
 #include "memobj.h"
@@ -977,8 +978,8 @@ bool surface_ram(int* fd, uint64_t* size) {
       std::vector<uint8_t> bytes;
       int file = -1;
       if (exchange(link, rq, nullptr, rp, bytes, &file) && rp.result == 0 && file >= 0 && rp.out[0] != 0) {
-        g_ram_fd = file;
-        g_ram_size = rp.out[0];
+        g_ram_fd = keep_host_fd(file);
+        if (g_ram_fd >= 0) g_ram_size = rp.out[0];
       } else if (file >= 0) {
         ::close(file);
       }

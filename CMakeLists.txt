@@ -16,6 +16,7 @@ set_source_files_properties(kernel/avc.cpp PROPERTIES COMPILE_OPTIONS "-ffixed-x
 
 add_executable(ikernel
   kernel/main.cpp
+  kernel/trace_fd.cpp
   kernel/avc.cpp
   kernel/log.cpp
   kernel/darwin.cpp
@@ -63,4 +64,4 @@ add_executable(ikernel
   kernel/kevent.cpp
 )
 target_include_directories(ikernel PRIVATE kernel)
-target_link_options(ikernel PRIVATE -static)
+target_link_options(ikernel PRIVATE -static -Wl,--wrap=__open_2)
