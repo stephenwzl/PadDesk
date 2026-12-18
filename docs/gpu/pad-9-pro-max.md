@@ -1,12 +1,13 @@
 # PadDesk on Xiaomi Pad 9 Pro Max
 
-Tested with Android 17, XRing O3, Mali-G2-Ultra-NX MC16, system Vulkan driver
+For the current kernel and macOS 27.3 see [PadDesk 31](../paddesk-27.3.md).
+The original graphics tests used Android 17, XRing O3, Mali-G2-Ultra-NX MC16, system Vulkan driver
 `0x0e000000`, and a macOS 27.2.1 installation prepared with iDroid v0.9.
 The guest display was 2560 × 1706. The app and GPU sources start at
 [tiann/iDroid f3c5dd0](https://github.com/tiann/iDroid/commit/f3c5dd0c3fb0eed37f34fb63c235c0f555302ab0).
 On this installation the kernel at that revision stalled at a black screen
-with a pointer. The build script compiles the v0.9 kernel from source in a
-temporary directory. The app and display relay use the current protocol header.
+with a pointer. Those builds used a v0.9 kernel. Current builds stage the
+kernel directly from the checkout alongside the app and display relay.
 
 ## Reproduction
 
@@ -33,20 +34,20 @@ requirements, range overflow and alignment.
 
 ## Build on macOS
 
-Use a full Git clone with the v0.9 commit available. The tested environment
+The tested environment
 used Xcode, Android platform 37, build tools 37.0.0, NDK 28.2.13676358,
 JDK 21, CMake, Ninja, Go, Python 3 and Rust nightly. See the [GPU build
 instructions](../../gpu/README.md) for the SDK prerequisites. Set
 `ANDROID_HOME`, `ANDROID_NDK`, and `JAVA_HOME` for the local installation.
 
 ```sh
-git fetch https://github.com/tiann/iDroid.git tag v0.9
 export RUSTUP_TOOLCHAIN=nightly-2026-11-03
 rustup target add aarch64-linux-android --toolchain "$RUSTUP_TOOLCHAIN"
 export RVG_COMMITTED_METALLIBS=1
 scripts/gpu-sources.sh reims-vgpu metal2vulkan
 scripts/build-audio.sh
 scripts/build-dns.sh
+scripts/build-installer.sh
 scripts/build-gpu.sh bundle
 scripts/build-gpu.sh lib host
 scripts/build-pad.py
@@ -60,7 +61,8 @@ signing key and an equal or greater `VERSION_CODE` for an in-place update.
 The official app uses a separate sandbox. The APK contains no Apple
 firmware and installation alone does not copy another app's data.
 Use the built-in setup for a new installation. This configuration targets
-macOS graphics and omits the optional camera, iOS installer and location helpers.
+macOS graphics and omits the optional camera and location helpers.
+The installer build also produces the macOS input bridge.
 
 ## Checks
 

@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Command-line tools on PadDesk
 
+For the current kernel and clean-install checks see [PadDesk 31](paddesk-27.3.md).
+The build numbers below refer to the earlier macOS 27.2.1 environment.
+
 Tested on Xiaomi Pad 9 Pro Max, Android 17 and macOS 27.2.1 with the
 [PadDesk build](gpu/pad-9-pro-max.md). The APK contains the kernel change.
 The developer tools are separate user installations.
@@ -144,7 +147,7 @@ new helper. The child marks the write end `FD_CLOEXEC`. The v0.9 kernel
 maps the new Mach-O image in place, so Linux never performs the requested
 close. The parent and the HTTPS helper both waited for input indefinitely.
 
-`scripts/build-pad.py` now hooks both exec paths in the pinned source.
+`scripts/build-pad.py` hooks both exec paths in the staged source.
 It closes marked pipe descriptors after spawn actions, while preserving
 ordinary inherited pipes and the target of a dup to a different descriptor.
 The fix covers FIFO descriptors below the host-private range. Other types
