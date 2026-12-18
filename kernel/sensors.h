@@ -46,8 +46,12 @@ void init();
 // made before the fix kept already. Wakes any futex waiter immediately.
 void report_location(const Report& r);
 
+// Forget the fix. A blocked reader receives one new generation with an
+// empty Fix (horizontal_accuracy == 0) to end its simulation.
+void clear_location();
+
 // The last fix, its count and its age (since Android made the fix, never negative); false
-// before the first.
+// before the first and after a clear.
 bool location(Fix* out, uint32_t* generation, int64_t* age_ms);
 
 // Wait for a newer fix or this reader's interruption. A finite timeout

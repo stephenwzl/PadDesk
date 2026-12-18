@@ -2,7 +2,7 @@
 
 PadDesk 是基于 [iDroid](https://github.com/tiann/iDroid) 的独立测试版，用于在小米平板上运行 macOS。这个分支修复了部分 Vulkan 驱动下的窗口黑块、Finder 侧栏缺失和菜单栏显示异常。
 
-PadDesk 36 支持全新安装 macOS 27.3（26C62），修复了桌面小组件白块、登录时的个人目录警告和打开 Finder 时的闪退。已安装 27.3 的 PadDesk 设备可用同一签名覆盖更新。[版本说明与验证记录](docs/paddesk-27.3.md)
+PadDesk 38 支持全新安装 macOS 27.3（26C62），加入前台定位，修复天气应用的一维纹理错误。此前已修复桌面小组件白块、登录时的个人目录警告和打开 Finder 时的闪退。已安装 27.3 的 PadDesk 设备可用同一签名覆盖更新。[版本说明与验证记录](docs/paddesk-27.3.md)
 
 [小米平板 9 Pro Max 实测与构建步骤](docs/gpu/pad-9-pro-max.md) · [GPU 补丁](gpu/patches/metal2vulkan/series) · [打包脚本](scripts/build-pad.py)
 

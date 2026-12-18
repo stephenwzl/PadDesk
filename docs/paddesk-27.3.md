@@ -1,14 +1,37 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# PadDesk 36 与 macOS 27.3
+# PadDesk 38 与 macOS 27.3
 
 小米平板 9 Pro Max 上的系统版本为 macOS 27.3（26C62）。从 27.2.1 切到
-27.3 需要全新安装。已经装好 27.3 的设备可用同签名的 PadDesk 36 覆盖更新，
+27.3 需要全新安装。已经装好 27.3 的设备可用同签名的 PadDesk 38 覆盖更新，
 保留系统和个人文件。[构建命令](gpu/pad-9-pro-max.md#build-on-macos)
 
 本次同步基于 [iDroid 227a21f](https://github.com/tiann/iDroid/commit/227a21f54a7a8b2fe4aaf8ebf1324c43a9b4f811)，
 集成了 [27.3 固件支持](https://github.com/tiann/iDroid/pull/2990)、
 [Finder 路径修复](https://github.com/tiann/iDroid/pull/3352) 和
 [个人目录属主修复](https://github.com/tiann/iDroid/pull/3320)。
+
+## 天气与定位
+
+长按 Android 桌面上的 PadDesk 图标，打开「设置 → 硬件与权限」，开启
+「仅在 macOS 前台共享位置」。新装和从 36 升级时默认关闭，Wi-Fi 的 Android
+定位授权和此开关相互独立。精度取决于 Android 系统的授权和可用定位源。
+首次使用时，在 macOS 的「天气」定位请求中点「允许」，选择「我的位置」。
+以后可在 macOS「系统设置 → 隐私与安全性 → 定位服务」管理各应用的权限。
+
+- PadDesk 将 Android 的位置通过本机连接传给 macOS 的定位程序，使用 Core Location
+  的模拟定位接口。切出、失焦或进入画中画时取消订阅，撤回内核里的坐标并停止模拟。
+  已经取得位置的应用可以保留历史预报。重新进入时只接受两分钟内的位置。
+- 在小米平板上，「我的位置」能显示本地气温、空气质量和逐小时预报。切回小米桌面时
+  Android 记录的定位请求从 1 个变为 0 个，返回后恢复为 1 个。关闭开关后回到前台为 0 个。
+- 天气在纽约页面从一维纹理数组读取单层，旧版拒绝了 14 个 `R32Float` 视图和
+  7 个 `RGBA16Float` 视图。基于 [iDroid #3036](https://github.com/tiann/iDroid/pull/3036)
+  的修复保留原图层和通道映射。切换本地、纽约、洛杉矶和芝加哥，滚动到风力地图，
+  `gpu-host.log` 连续五次按分钟统计，`decode-refused` 和
+  `command-buffers-failed-invalid-resource` 均为零。
+- Mali-G2-Ultra-NX MC16 的 7 项 `tests::view::on_device` 测试通过。设备缺少
+  Vulkan 验证层，使用 `METAL2VULKAN_TEST_UNVALIDATED=1`，着色器测试输入在主机
+  预先汇编。主机运行时测试 344 项通过，2 项忽略，`one_path` 仍因既有的
+  驱动标识和环境变量读取而失败，命中项与修复前一致。
 
 ## 桌面小组件
 
@@ -29,8 +52,7 @@ macOS 系统组件的 `com.apple.chrono.widgetRenderer` 权限，允许它只读
   `noContentEntry`。新装后若缺少图库，在“照片”中创建默认图库即可。
   有照片时的精选内容轮播尚未验证。
 - 测试覆盖 [沙盒访问范围](../tests/host/sandboxtest.cpp) 和
-  [旧系统的服务恢复](../tools/fwprep/launchd_test.go)。单独打开天气应用时，
-  预报可见，GPU 日志仍有纹理视图改变类型的拒绝记录及无效资源错误。
+  [旧系统的服务恢复](../tools/fwprep/launchd_test.go)。
 
 ## Finder 验证
 
@@ -49,7 +71,7 @@ PadDesk 28 登录时提示找不到个人目录，打开 Finder 时在拼接路�
 
 `scripts/build-pad.py` 从当前检出的 `kernel/` 构建。打包阶段应用
 `tools/paddesk/cli-kernel.patch` 和管道关闭逻辑，检查 Mac 输入、音频、
-DNS 和 GPU 组件。目录中的其他旧版内核补丁仅供历史对照。
+DNS、定位和 GPU 组件。目录中的其他旧版内核补丁仅供历史对照。
 
 保留了 XRing O3 图形适配、[命令行工具](paddesk-cli.md) 和
 [Xcode、LLDB 适配](paddesk-xcode.md)。全新系统上运行了宿主机编译的 Swift

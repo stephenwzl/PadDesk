@@ -1,6 +1,6 @@
 # PadDesk on Xiaomi Pad 9 Pro Max
 
-For the current kernel and macOS 27.3 see [PadDesk 36](../paddesk-27.3.md).
+For the current kernel and macOS 27.3 see [PadDesk 38](../paddesk-27.3.md).
 The original graphics tests used Android 17, XRing O3, Mali-G2-Ultra-NX MC16, system Vulkan driver
 `0x0e000000`, and a macOS 27.2.1 installation prepared with iDroid v0.9.
 The guest display was 2560 × 1706. The app and GPU sources start at
@@ -47,6 +47,7 @@ export RVG_COMMITTED_METALLIBS=1
 scripts/gpu-sources.sh reims-vgpu metal2vulkan
 scripts/build-audio.sh
 scripts/build-dns.sh
+scripts/build-location.sh
 scripts/build-installer.sh
 scripts/build-gpu.sh bundle
 scripts/build-gpu.sh lib host

@@ -28,6 +28,7 @@ def check_mac_payloads(build):
         ("gpu/bundle-mac/reims-graphics.bundle/Contents/MacOS/reims-graphics", "build-gpu.sh bundle"),
         ("guest-installer/idroid-mac-input", "build-installer.sh"),
         ("guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio", "build-audio.sh"),
+        ("guest-location/idroid-location-mac", "build-location.sh"),
         ("guest-dns/idroid-dns-mac", "build-dns.sh"),
     ):
         if not (build / asset).is_file():
@@ -114,7 +115,7 @@ def main():
         env = dict(os.environ)
         env.setdefault("VERSION_NAME", "PadDesk-" + subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip())
-        env.setdefault("VERSION_CODE", "36")
+        env.setdefault("VERSION_CODE", "38")
         subprocess.run(["scripts/build.sh"], cwd=stage, env=env, check=True)
         subprocess.run(["scripts/build-apk.sh"], cwd=stage, env=env, check=True)
         key = ROOT / "build/debug.keystore"

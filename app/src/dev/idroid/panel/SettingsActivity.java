@@ -466,7 +466,7 @@ public final class SettingsActivity extends Activity {
         switch (p) {
             case CONTROLS: return current != Device.WATCH;
             case APPS: return current.ios() || current == Device.MAC;
-            case HARDWARE: return current.ios() || Build.VERSION.SDK_INT >= 37;
+            case HARDWARE: return current.ios() || current == Device.MAC || Build.VERSION.SDK_INT >= 37;
             case MAC_DESKTOP: return current == Device.MAC;
             default: return true;
         }
@@ -1102,6 +1102,11 @@ public final class SettingsActivity extends Activity {
                 indexSetting(R.string.settings_privilege,
                         "privilege shizuku root adb 权限 提权", Page.HARDWARE,
                         R.drawable.ic_ui_home_hardware, blue);
+            }
+            if (current == Device.MAC)
+                indexSetting(R.string.mac_location_foreground, "gps weather 天气 定位", Page.HARDWARE,
+                        R.drawable.ic_ui_home_hardware, blue);
+            if (ios || current == Device.MAC) {
                 indexSetting(R.string.location_access,
                         "location gps permission 位置 定位 权限", Page.HARDWARE,
                         R.drawable.ic_ui_home_hardware, blue);
@@ -1645,7 +1650,15 @@ public final class SettingsActivity extends Activity {
                     R.string.settings_privilege_help, v -> choosePrivilegeMode());
         }
         g = group(null);
-        if (current.ios())
+        if (current == Device.MAC) {
+            ui.switchRow(g, getString(R.string.mac_location_foreground), null, LocationLink.macEnabled(this),
+                    (button, checked) -> {
+                        LocationLink.setMacEnabled(this, checked);
+                        if (checked && !LocationLink.granted(this)) appPermissions();
+                        button.post(this::render);
+                    });
+        }
+        if (current.ios() || current == Device.MAC)
             locationDetail = row(g, getString(R.string.location_access), getString(locationSummary()),
                     v -> appPermissions());
         if (Build.VERSION.SDK_INT >= 37) {

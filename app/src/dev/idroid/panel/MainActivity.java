@@ -875,6 +875,7 @@ public final class MainActivity extends Activity {
     public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration config) {
         super.onPictureInPictureModeChanged(small, config);
         // 画中画和窗口焦点回调的顺序因系统而异，缩小时立即停止采集。
+        if (mac) macLocation(!small && resumed && hasWindowFocus());
         if (mic != null) mic.focus(!small && resumed && hasWindowFocus());
         if (panel == null) return;
         if (quickActions != null) quickActions.setActive(resumed && !small);
@@ -945,6 +946,7 @@ public final class MainActivity extends Activity {
             return;
         }
         resumed = true;
+        if (mac) macLocation(hasWindowFocus() && !isInPictureInPictureMode());
         refreshPowerState();
         syncMacDisplay();
         syncDisplayRefreshRate();
@@ -974,6 +976,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        if (mac) macLocation(false);
         returnKey.cancel();
         inputFocus(false);
         volumeKeys.cancel();
@@ -998,9 +1001,15 @@ public final class MainActivity extends Activity {
         }
     };
 
+    private void macLocation(boolean foreground) {
+        if (foreground && Device.current(this) == Device.MAC) LocationLink.start(this);
+        else LocationLink.stop(this);
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (mac) macLocation(resumed && hasFocus && !isInPictureInPictureMode());
         View decor = getWindow().peekDecorView();
         if (mic != null) mic.focus(resumed && hasFocus && !isInPictureInPictureMode());
         if (hasFocus) GuestClipboard.onPanelFocus(this);
@@ -1235,8 +1244,10 @@ public final class MainActivity extends Activity {
         else if (request == LocationLink.REQUEST) {
             if (Device.current(this).ios())
                 LocationLink.start(this);
-            else if (Device.current(this) == Device.MAC)
+            else if (Device.current(this) == Device.MAC) {
                 WifiLink.refresh();
+                macLocation(resumed && hasWindowFocus() && !isInPictureInPictureMode());
+            }
         }
     }
 

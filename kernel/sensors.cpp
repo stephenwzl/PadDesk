@@ -57,15 +57,27 @@ void report_location(const Report& r) {
   if (first) logf("ikernel: location: first fix (accuracy %.0f m)", f.horizontal_accuracy);
 }
 
+void clear_location() {
+  if (!g_shared) return;
+  {
+    shm::Hold hold(g_shared->lock);
+    if (g_shared->fix.horizontal_accuracy == 0) return;
+    g_shared->fix = {};
+    g_shared->fix_at_ns = 0;
+    g_shared->fix_generation.fetch_add(1, std::memory_order_release);
+  }
+  shm::wake_all(&g_shared->fix_wake);
+}
+
 bool location(Fix* out, uint32_t* generation, int64_t* age_ms) {
   if (!g_shared) return false;
   shm::Hold hold(g_shared->lock);
   const uint32_t g = g_shared->fix_generation.load(std::memory_order_relaxed);
-  if (g == 0) return false;
+  if (g == 0 || g_shared->fix.horizontal_accuracy == 0) return false;
   *out = g_shared->fix;
   *generation = g;
   const int64_t age = boottime_ns() - g_shared->fix_at_ns;
-  *age_ms = age > 0 ? age / 1000000 : 0;
+  *age_ms = g_shared->fix_at_ns && age > 0 ? age / 1000000 : 0;
   return true;
 }
 
@@ -95,7 +107,7 @@ bool wait_location(uint32_t seen_generation, int timeout_ms, Fix* out, uint32_t*
   *out = g_shared->fix;
   *generation = g;
   const int64_t age = boottime_ns() - g_shared->fix_at_ns;
-  *age_ms = age > 0 ? age / 1000000 : 0;
+  *age_ms = g_shared->fix_at_ns && age > 0 ? age / 1000000 : 0;
   return true;
 }
 

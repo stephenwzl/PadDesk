@@ -203,6 +203,17 @@ int main(int argc, char** argv) {
   next.join();
   unrelated_deadline(5);
 
+  sensors::clear_location();
+  check(!sensors::location(&wf, &wgen, &wage), "revoked location is unavailable to readers");
+  check(sensors::wait_location(5, 0, &wf, &wgen, &wage) && wgen == 6 &&
+            wf.horizontal_accuracy == 0 && wf.latitude == 0 && wf.longitude == 0,
+        "waiter sees revocation with no coordinates");
+  sensors::clear_location();
+  check(!sensors::wait_location(6, 0, &wf, &wgen, &wage), "a repeated stop is silent");
+  sensors::report_location(report(22, boottime_ns()));
+  check(sensors::location(&wf, &wgen, &wage) && wgen == 7 && wf.latitude == 22,
+        "new session accepts fresh fixes");
+
   if (failures) {
     printf("%d failed\n", failures);
     return 1;

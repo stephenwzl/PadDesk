@@ -109,6 +109,7 @@
 //   known), f32 horizontal accuracy (m), f32 vertical accuracy, f32 speed (m/s),
 //   f32 course (degrees; each of the last three < 0: not known), i64 when Android made
 //   the fix (ns of CLOCK_BOOTTIME, Location.getElapsedRealtimeNanos).
+//   u32 'IDLS' alone ends the location session and clears the last fix.
 // An ikernel that does not know a record's magic ends the connection; the app connects again.
 //
 // The camera LED torch uses a second Unix socket in the Android app's private directory

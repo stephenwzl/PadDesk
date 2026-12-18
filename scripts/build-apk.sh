@@ -203,6 +203,9 @@ for daemon in build/guest-installer/idroid-installd build/guest-installer/idroid
 done
 (cd "$O" && zip -q -r base.apk assets/daemons)
 mkdir -p "$O/assets/daemons-mac"
+if [ -f build/guest-location/idroid-location-mac ]; then
+  cp build/guest-location/idroid-location-mac "$O/assets/daemons-mac/idroid-location"
+fi
 if [ -f build/guest-dns/idroid-dns-mac ]; then
   cp build/guest-dns/idroid-dns-mac "$O/assets/daemons-mac/idroid-dns"
 else

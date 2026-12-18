@@ -2747,6 +2747,68 @@ func TestRefreshMacLoginHint(t *testing.T) {
 	})
 }
 
+func TestMacLocationJob(t *testing.T) {
+	if macDisabledDaemons["com.apple.locationd"] || macDisabledAgents["com.apple.CoreLocationAgent"] {
+		t.Error("macOS must be able to launch location services and its consent UI")
+	}
+	root := t.TempDir()
+	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	job := filepath.Join(root, locationJobKey)
+	bin := filepath.Join(root, "/usr/libexec/idroid-location")
+	for _, path := range []string{cache, job, bin} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		if err := ensureMacGuestJobs(root); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc, disk map[string]any
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		got := doc["LaunchDaemons"].(map[string]any)[locationJobKey]
+		b, err := os.ReadFile(job)
+		if !want {
+			if got != nil || !os.IsNotExist(err) {
+				t.Fatal("stale location job")
+			}
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plist.Unmarshal(b, &disk); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, locationJob()) || !reflect.DeepEqual(got, disk) {
+			t.Fatalf("location job mismatch: %#v, %#v", got, disk)
+		}
+	}
+	check(false)
+	if err := os.WriteFile(bin, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := os.Remove(job); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := os.Remove(bin); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
+
 func TestMacInputJob(t *testing.T) {
 	root := t.TempDir()
 	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")

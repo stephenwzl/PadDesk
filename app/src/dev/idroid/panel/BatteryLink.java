@@ -24,7 +24,7 @@ import java.nio.ByteOrder;
  * app process lives, since iOS goes on running in the background and the battery goes on
  * changing there.
  *
- * The same link carries location fixes from LocationLink via {@link #post}, tagged by their
+ * The same link carries location fixes from LocationLink via {@link #postLocation}, tagged by their
  * magic. The latest record of each type goes over every new connection, the battery's first.
  */
 final class BatteryLink {
@@ -37,6 +37,7 @@ final class BatteryLink {
     // record is not yet sent over the connection there is; both under `lock`.
     private final java.util.LinkedHashMap<Integer, byte[]> last = new java.util.LinkedHashMap<>();
     private final java.util.LinkedHashSet<Integer> fresh = new java.util.LinkedHashSet<>();
+    private Device locationOwner;  // under lock, including reconnects
     private LocalSocket socket;  // the connection, under `lock`
     private boolean started;
     private int pokeGen;         // bumped on boot to wake reconnect backoff immediately
@@ -71,21 +72,22 @@ final class BatteryLink {
         }
     }
 
-    /** A record of another type (its magic first, little-endian; kernel/hostlink.h) for ikernel. */
-    static void post(Context c, byte[] record) {
+    // A stop replaces the cached fix, including on a reconnect.
+    static void postLocation(Context c, Device owner, byte[] record) {
         BatteryLink link;
         synchronized (BatteryLink.class) {
             if (instance == null) instance = new BatteryLink(c.getApplicationContext());
             link = instance;
         }
-        link.put(record);
+        link.put(record, owner);
     }
 
-    private void put(byte[] record) {
-        int magic = ByteBuffer.wrap(record).order(ByteOrder.LITTLE_ENDIAN).getInt(0);
+    private void put(byte[] record, Device owner) {
+        int magic = owner == null ? MAGIC : LocationLink.MAGIC;
         synchronized (lock) {
             byte[] was = last.get(magic);
-            if (was != null && java.util.Arrays.equals(was, record)) return;
+            if ((owner == null || owner == locationOwner) && java.util.Arrays.equals(was, record)) return;
+            if (owner != null) locationOwner = owner;
             last.put(magic, record);
             fresh.add(magic);
             lock.notifyAll();
@@ -172,7 +174,7 @@ final class BatteryLink {
         b.putInt(current);
         b.putInt(charge);
         b.putInt(cycles);
-        put(b.array());
+        put(b.array(), null);
     }
 
     /**
@@ -187,6 +189,7 @@ final class BatteryLink {
             java.io.ByteArrayOutputStream reports = new java.io.ByteArrayOutputStream();
             LocalSocket s;
             int seenPoke;
+            byte[] location = null;
             synchronized (lock) {
                 while (fresh.isEmpty()) {
                     try {
@@ -196,15 +199,16 @@ final class BatteryLink {
                     }
                 }
                 seenPoke = pokeGen;
-                // The battery's first where it is among them (the map's order). Where the
-                // phone is goes to an iOS only (iPhone, iPad): never to a watch or a Mac this
-                // process connects to later, whose systems have no use for it.
+                // Recheck the selected guest when a socket is reused or reopened.
                 s = socket;
                 if (s == null) device = Device.current(app);
-                boolean ios = device.ios() && Device.current(app).ios();
                 for (java.util.Map.Entry<Integer, byte[]> e : last.entrySet()) {
                     if (!fresh.contains(e.getKey())) continue;
-                    if (e.getKey() == LocationLink.MAGIC && !ios) continue;
+                    if (e.getKey() == LocationLink.MAGIC) {
+                        if (device == locationOwner && device != Device.WATCH)
+                            location = e.getValue();
+                        continue;
+                    }
                     byte[] record = e.getValue();
                     if (e.getKey() == MAGIC && device == Device.WATCH && !watchOnCharger(app)) {
                         // Keep the cached Android reading intact for the next device.
@@ -222,6 +226,15 @@ final class BatteryLink {
                 if (s == null) s = connect(device);
                 OutputStream out = s.getOutputStream();
                 reports.writeTo(out);
+                if (location != null) {
+                    synchronized (lock) {
+                        // A stop or device switch during connect invalidates a pending fix.
+                        if (last.get(LocationLink.MAGIC) != location ||
+                                (location != LocationLink.STOP && Device.current(app) != device))
+                            location = null;
+                    }
+                    if (location != null) out.write(location);
+                }
                 out.flush();
                 attempt = 0;
             } catch (IOException e) {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Where the phone is, for iOS's Location Services. The Android app reads Android's
+// Device fixes for iOS and macOS Location Services. The Android app reads Android's
 // LocationManager (app/src/.../LocationLink.java) and sends each fix to ikernel over the
 // battery link (kernel/hostlink.h); ikernel keeps the last one (kernel/sensors.h) and gives it
 // to this daemon through sysctl("net.idroid.location"). The daemon hands each new fix to
@@ -19,10 +19,13 @@
 // kernels that do not expose the wait sysctl. The first fix it simulates must be
 // recent (kMaxFirstAgeMs): Android's last known fix, or one the app kept from before this
 // boot, may be from somewhere the phone has since left, and is not where it is now. A fix
-// stays simulated while no newer one comes, except while a receiver is connected.
+// stays simulated until replaced, revoked by the panel or interrupted by a receiver.
 // Coordinates go to no log.
 #import <CoreLocation/CoreLocation.h>
+#import <TargetConditionals.h>
+#if !TARGET_OS_OSX
 #import <ExternalAccessory/ExternalAccessory.h>
+#endif
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -33,7 +36,7 @@
 #include <unistd.h>
 #include "host-fix.h"
 
-// CoreLocation's private simulation interface (iOS 9 to 27): see the runtime headers of
+// CoreLocation's private simulation interface (iOS 9 to 27 and macOS 27): see the runtime headers of
 // CLSimulationManager.
 @interface CLSimulationManager : NSObject
 - (void)clearSimulatedLocations;
@@ -47,11 +50,12 @@
 + (void)setLocationServicesEnabled:(BOOL)enabled;
 @end
 
+#if !TARGET_OS_OSX
 // EAAccessory's location capability, from the iOS 27.2.1 Objective-C runtime.
 @interface EAAccessory (Location)
 - (BOOL)supportsLocation;
 @end
-
+#endif
 static const char kEnabledMark[] = "/private/var/db/idroid-location-enabled";
 
 // kernel/bsd_sysctl.cpp's net.idroid.location.
@@ -118,6 +122,17 @@ static BOOL receiver;
 static NSTimer* resume_timer;
 
 static void send_fix(const struct Value* v, BOOL resuming) {
+  // A revoked fix wakes .wait with an empty payload. A resumed session
+  // must pass the first-fix age check again.
+  if (v->fix.horizontal_accuracy == 0) {
+    if (host.sent) {
+      [simulation stopLocationSimulation];
+      [simulation clearSimulatedLocations];
+      host.sent = 0;
+      NSLog(@"idroid-location: host sharing stopped");
+    }
+    return;
+  }
   BOOL first = !host.sent;
   struct HostFixAction action = host_fix(&host, v->generation, v->age_ms, receiver || resume_timer, resuming);
   if (action.initialize) enable_once();
@@ -136,6 +151,7 @@ static void send_fix(const struct Value* v, BOOL resuming) {
   [simulation startLocationSimulation];
 }
 
+#if !TARGET_OS_OSX
 static void update_receivers(NSArray<EAAccessory*>* accessories) {
   BOOL present = NO;
   for (EAAccessory* accessory in accessories) {
@@ -168,7 +184,7 @@ static void update_receivers(NSArray<EAAccessory*>* accessories) {
     }];
   }
 }
-
+#endif
 static void watch_fixes(void) {
   uint32_t wait_gen = 0;
   BOOL said_waiting = NO;
@@ -207,6 +223,7 @@ int main(void) {
       return 0;
     }
     simulation = [manager_class new];
+#if !TARGET_OS_OSX
     EAAccessoryManager* manager = EAAccessoryManager.sharedAccessoryManager;
     for (NSString* name in @[EAAccessoryDidConnectNotification, EAAccessoryDidDisconnectNotification]) {
       [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
@@ -216,6 +233,7 @@ int main(void) {
     }
     [manager registerForLocalNotifications];
     update_receivers(manager.connectedAccessories);
+#endif
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ watch_fixes(); });
     [NSRunLoop.mainRunLoop run];
     return 1;  // An unexpected exit should restart the bridge.

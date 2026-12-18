@@ -626,7 +626,6 @@ var macDisabledDaemons = map[string]bool{
 	"com.apple.wifiFirmwareLoader":               true,
 	"com.apple.bluetoothd":                       true,
 	"com.apple.CommCenter":                       true,
-	"com.apple.locationd":                        true,
 	"com.apple.cloudd":                           true,
 	"com.apple.apsd":                             true,
 	"com.apple.backupd":                          true,
@@ -776,7 +775,6 @@ var macDisabledAgents = map[string]bool{
 	"com.apple.remindd":                                      true,
 	"com.apple.suggestd":                                     true,
 	"com.apple.AppSSOAgent":                                  true,
-	"com.apple.CoreLocationAgent":                            true,
 	"com.apple.AirPlayUIAgent":                               true,
 	"com.apple.rapportd":                                     true,
 	"com.apple.audioaccessoryd":                              true,
@@ -842,7 +840,7 @@ func macJobProgram(job map[string]any) string {
 	return ""
 }
 
-const macLaunchdPruneVersion = "mac-12-paddesk-widgets-2\n"
+const macLaunchdPruneVersion = "mac-12-paddesk-location-1\n"
 
 // enableMacMenuBarHost enables the macOS 27 MenuBarAgent.  Its LaunchAgent carries a
 // feature-flag Disabled condition for MenuBarQFA; with the flag off launchd keeps the job
@@ -1045,22 +1043,21 @@ func refreshMacLaunchd(root string) error {
 const macInputJobKey = "/System/Library/LaunchAgents/dev.idroid.mac-input.plist"
 const macInputProgram = "/usr/libexec/idroid-mac-input"
 
-// The input source belongs to the logged-in user. Keep the on-disk agent and
-// launchd's cached job in sync, including after re-pruning from .orig.
-func syncMacInputJob(path string, jobs map[string]any, installed bool) (bool, error) {
+// Keep launchd's cached job and the on-disk plist in sync across upgrades.
+func syncMacJob(root, key string, jobs, job map[string]any) (bool, error) {
+	path := filepath.Join(root, key)
+	bin, err := os.Lstat(filepath.Join(root, macJobProgram(job)))
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	installed := err == nil && bin.Mode().IsRegular()
 	if !installed {
-		_, changed := jobs[macInputJobKey]
-		delete(jobs, macInputJobKey)
+		_, changed := jobs[key]
+		delete(jobs, key)
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return false, err
 		}
 		return changed, nil
-	}
-	job := map[string]any{
-		"Label":                  "dev.idroid.mac-input",
-		"ProgramArguments":       []any{macInputProgram},
-		"LimitLoadToSessionType": "Aqua",
-		"RunAtLoad":              true,
 	}
 	b, err := plist.Marshal(job, plist.XMLFormat)
 	if err != nil {
@@ -1071,14 +1068,14 @@ func syncMacInputJob(path string, jobs map[string]any, installed bool) (bool, er
 			return false, err
 		}
 	}
-	changed := !reflect.DeepEqual(jobs[macInputJobKey], job)
-	jobs[macInputJobKey] = job
+	changed := !reflect.DeepEqual(jobs[key], job)
+	jobs[key] = job
 	return changed, nil
 }
 
 // Register the Mac binaries installed by GuestFiles in one pass over launchd's
 // cache. dev.idroid.dns takes com.apple.dnssd.service over from mDNSResponder
-// while installed. The input agent is independent of the DNS service.
+// while installed. The input agent and location daemon work independently.
 func ensureMacGuestJobs(root string) error {
 	oldMask := syscall.Umask(0)
 	defer syscall.Umask(oldMask)
@@ -1095,15 +1092,6 @@ func ensureMacGuestJobs(root string) error {
 	if plistErr != nil && !os.IsNotExist(plistErr) {
 		return plistErr
 	}
-	inputPath := filepath.Join(root, macInputJobKey)
-	input, inputErr := os.Lstat(filepath.Join(root, macInputProgram))
-	if inputErr != nil && !os.IsNotExist(inputErr) {
-		return inputErr
-	}
-	_, agentErr := os.Lstat(inputPath)
-	if agentErr != nil && !os.IsNotExist(agentErr) {
-		return agentErr
-	}
 	cachePath := filepath.Join(root, "System/Library/xpc/launchd.plist")
 	raw, err := os.ReadFile(cachePath)
 	if err != nil {
@@ -1112,10 +1100,19 @@ func ensureMacGuestJobs(root string) error {
 		}
 		return err
 	}
-	// Older installations without either helper need no decoding or rewriting.
-	hasInput := inputErr == nil || agentErr == nil || bytes.Contains(raw, []byte(macInputJobKey))
-	if !hasInput && os.IsNotExist(binErr) && os.IsNotExist(plistErr) && !bytes.Contains(raw, []byte(dnsJobKey)) {
-		return nil
+	// No installed helper or stale job: leave this cache entirely alone.
+	if os.IsNotExist(binErr) && os.IsNotExist(plistErr) && !bytes.Contains(raw, []byte(dnsJobKey)) &&
+		!bytes.Contains(raw, []byte(macInputJobKey)) && !bytes.Contains(raw, []byte(locationJobKey)) {
+		present := false
+		for _, rel := range []string{macInputProgram, macInputJobKey, macJobProgram(locationJob()), locationJobKey} {
+			if _, err := os.Lstat(filepath.Join(root, rel)); !os.IsNotExist(err) {
+				present = true
+				break
+			}
+		}
+		if !present {
+			return nil
+		}
 	}
 	var doc map[string]any
 	if _, err := plist.Unmarshal(raw, &doc); err != nil {
@@ -1125,12 +1122,19 @@ func ensureMacGuestJobs(root string) error {
 	if lds == nil {
 		return nil
 	}
-	inputChanged := false
-	if hasInput {
-		inputChanged, err = syncMacInputJob(inputPath, lds, inputErr == nil && input.Mode().IsRegular())
-		if err != nil {
-			return err
-		}
+	inputJob := map[string]any{
+		"Label":                  "dev.idroid.mac-input",
+		"ProgramArguments":       []any{macInputProgram},
+		"LimitLoadToSessionType": "Aqua",
+		"RunAtLoad":              true,
+	}
+	inputChanged, err := syncMacJob(root, macInputJobKey, lds, inputJob)
+	if err != nil {
+		return err
+	}
+	locationChanged, err := syncMacJob(root, locationJobKey, lds, locationJob())
+	if err != nil {
+		return err
 	}
 
 	mdns, _ := lds[mdnsJobKey].(map[string]any)
@@ -1159,7 +1163,7 @@ func ensureMacGuestJobs(root string) error {
 			changed = true
 		}
 	}
-	if !changed && !inputChanged {
+	if !changed && !inputChanged && !locationChanged {
 		return nil
 	}
 	pruneMacSystemLibraryTreeState(doc)

@@ -667,6 +667,7 @@ void* listen_main(void*) {
 // ---- the battery (and location reports on the same link) ----
 
 constexpr uint32_t kBatteryMagic = 0x54424449;   // 'IDBT'
+constexpr uint32_t kLocationStop = 0x534c4449;   // 'IDLS'
 constexpr uint32_t kLocationMagic = 0x434c4449;  // 'IDLC' (kernel/sensors.h)
 std::mutex g_battery_fds_lock;
 int g_battery_listener = -1;
@@ -722,7 +723,10 @@ void* battery_main(void*) {
         if (need == 4) {
           if (magic == kBatteryMagic) need += sizeof(battery::Report);
           else if (magic == kLocationMagic) need += sizeof(sensors::Report);
-          else break;
+          else if (magic == kLocationStop) {
+            sensors::clear_location();
+            have = 0;
+          } else break;
           continue;
         }
         have = 0;
@@ -737,6 +741,7 @@ void* battery_main(void*) {
           sensors::report_location(report);
         }
       }
+      sensors::clear_location();  // also revoke on an unexpected panel exit
     }
     std::lock_guard<std::mutex> hold(g_battery_fds_lock);
     close(fd);
