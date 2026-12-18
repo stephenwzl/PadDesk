@@ -115,7 +115,7 @@ def main():
         env = dict(os.environ)
         env.setdefault("VERSION_NAME", "PadDesk-" + subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip())
-        env.setdefault("VERSION_CODE", "24")
+        env.setdefault("VERSION_CODE", "25")
         subprocess.run(["scripts/build.sh"], cwd=stage, env=env, check=True)
         subprocess.run(["scripts/build-apk.sh"], cwd=stage, env=env, check=True)
         key = ROOT / "build/debug.keystore"

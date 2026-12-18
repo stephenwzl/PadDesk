@@ -15,7 +15,7 @@ def check(path):
         "-enc_time_base", "1:30", "-fps_mode", "passthrough", "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
     ]
     last = None
-    frames = dark_frames = mostly_dark = missing_blue = changes = 0
+    frames = dark_frames = mostly_dark = white_frames = missing_blue = changes = 0
     with Popen(command, stdout=PIPE) as video:
         while True:
             raw = video.stdout.read(333 * 158 * 3)
@@ -26,6 +26,8 @@ def check(path):
             dark = (rgb.max(axis=1) < 9).mean()
             dark_frames += int(dark > .01)
             mostly_dark += int(dark > .50)
+            # A blank tab transition can have the same missing button as a black page.
+            white_frames += int((rgb.min(axis=1) > 240).mean() > .995)
             missing_blue += int(((b > 170) & (r < 120) & (g < 160)).sum() < 4)
             yellow = ((r > 230) & (g > 205) & (b < 224)).mean()
             if last is not None:
@@ -35,7 +37,7 @@ def check(path):
     if video.returncode or not frames:
         raise SystemExit(f"Could not read {path}")
     print(f"{path}  frames={frames}  dark_1pct={dark_frames}  dark_50pct={mostly_dark}"
-          f"  no_blue={missing_blue}  color_changes={changes}")
+          f"  white={white_frames}  no_blue={missing_blue}  color_changes={changes}")
 
 
 if __name__ == "__main__":

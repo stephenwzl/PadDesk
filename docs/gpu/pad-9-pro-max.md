@@ -212,3 +212,90 @@ cover display up to the form. Credentials were never submitted.
 On one 1024 MiB cold start the guest stalled before the login window.
 Restarting PadDesk with the same settings reached the desktop.
 The cause of that startup stall is still open.
+
+## Partial repaints on r56p0 (build 25)
+
+In the light Finder Applications list, fast scrolling left black rectangles
+under toolbar controls and along window edges. Two temporary readbacks in
+the same GPU command buffer sampled a 240-pixel strip on row 892 before and
+after the display copy. Of 429 paired samples, 329 had 240 dark pixels in
+both images and 100 had none in either. The affected pixels were already
+zero in the composited IOSurface. Both alternating surfaces were affected.
+
+The symptoms fit lost attachment contents in partially repainted tiles.
+A full render area, disabling image compression, and moving loads into a
+separate subpass all reproduced the issue. A related
+[upstream investigation](https://github.com/tiann/iDroid/pull/3204)
+suggested trying dynamic rendering on another driver. Here the device
+offers accelerated coherent colour reads through `VK_EXT_shader_tile_image`.
+Build 25 uses those reads with dynamic rendering on ARM proprietary
+`0x0e000000` even though the feedback loop is unavailable. Other texture
+reads of a live attachment use the existing shadow copy. The runtime
+keeps render pass objects on this driver if the extension, feature or
+coherent acceleration is missing.
+
+An intermediate build using ordinary command pool resets reached 35,459
+mappings in the GPU process, including 14,936 Scudo secondary mappings,
+after one short scroll recording. Longer tests of dynamic rendering
+exhausted mappings. Build 25 requests `RELEASE_RESOURCES` when resetting
+completed pools on this path. Command buffers and hazard tables remain
+reusable. Sample `/proc/<gpu-pid>/maps` as the app user during a long
+recording and check the GPU PID and device log as well as the pixels.
+
+### Finder regression
+
+Use the 3408 × 2272 landscape panel, the light appearance, the same
+desktop background and Finder in list view with Applications selected.
+The window should span approximately (470, 265) to (2915, 1425) in
+Android pixels. Keep other windows behind Finder. Record only test data.
+Run the following on the host with FFmpeg and NumPy installed.
+
+```sh
+adb shell screenrecord --size 1440x960 --bit-rate 12M --time-limit 82 /data/local/tmp/pad-finder.mp4 &
+recorder=$!
+sleep 1
+adb shell 'for i in $(seq 1 38); do
+    input swipe 1940 1190 1940 510 440
+    sleep .4
+    input swipe 1940 550 1940 1180 440
+    sleep .4
+done'
+wait "$recorder"
+adb pull /data/local/tmp/pad-finder.mp4 && adb shell rm /data/local/tmp/pad-finder.mp4
+python3 tools/paddesk/check-finder.py pad-finder.mp4
+```
+
+The detector samples the four corners and centre of 5 × 5 squares near
+the window and wallpaper above the Dock. A frame fails above 150 matches
+with every sample below 9 on the 8-bit grey scale. It also requires a
+light list in at least 95% of frames and 20 or more changes in the text
+column. This threshold targets the observed bars in this layout. Short
+or thin glitches, other window positions and dark content need separate
+checks.
+
+| Finder recording | Frames | Text changes | Frames with black regions |
+| --- | ---: | ---: | ---: |
+| Build 24, first clip | 415 | 343 | 207 |
+| Build 24, second clip | 405 | 335 | 317 |
+| Build 25, 38 scroll pairs | 3678 | 3178 | 0 |
+
+On build 25 the GPU host kept its PID. During the Finder recording the
+one-second samples showed 3,923–4,112 mappings and at most 260 Scudo
+secondary mappings. A static 30-frame recording of a clean Finder frame
+failed the motion check as expected. The frame counts describe these
+clips on this tablet. They depend on encoder timing and screen updates.
+
+The Safari repaint fixture above ran at full window width with two tabs.
+On build 25 it had 393 frames in the automatic cycle and 407 and 503
+frames in two tab switching clips. All three had zero frames over 1%
+black. The first switch to each tab briefly showed a white content area
+(3 and 2 recorded frames, about 65 and 34 ms). The next 20 switches
+had zero such frames. The cause of the white transition remains open.
+`check-repaint.py` reports it separately when over 99.5% of the cropped
+page has every RGB channel above 240.
+
+The focused runtime floor and driver suites passed 56 tests. The full
+host runtime library suite passed 322 with two ignored. The source
+policy check `the_product_sources_take_one_path_for_every_device`
+failed on the same 11 existing driver and environment references as
+build 24. The device test code also compiled with `--cfg m2v_gpu`.
