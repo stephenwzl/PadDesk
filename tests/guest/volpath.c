@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/attr.h>
+#include <sys/fsgetpath.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static const char* read_path(const unsigned char* buf, uint32_t len, size_t off,
@@ -72,6 +75,45 @@ static int check(const char* path, int fd, attrgroup_t common) {
   return 1;
 }
 
+// Finder climbs from the home directory to /Users and then to its parent.
+// On a Mac, statfs identifies the backing volume. File references follow
+// the visible tree, where that parent resolves to "/" on the same device.
+static int check_users_parent(void) {
+  if (access("/System/Volumes/Data", F_OK)) return 0;
+  struct stat root, users;
+  struct statfs backing;
+  struct attrlist al = {.bitmapcount = ATTR_BIT_MAP_COUNT,
+                        .commonattr = ATTR_CMN_DEVID | ATTR_CMN_FSID | ATTR_CMN_PARENTID,
+                        .forkattr = ATTR_CMNEXT_REALDEVID | ATTR_CMNEXT_REALFSID};
+  struct __attribute__((packed)) {
+    uint32_t len;
+    dev_t dev;
+    fsid_t fs;
+    uint64_t parent;
+    dev_t real_dev;
+    fsid_t real_fs;
+  } r = {0};
+  if (stat("/", &root) || stat("/Users", &users) || statfs("/Users", &backing) ||
+      getattrlist("/Users", &al, &r, sizeof r, FSOPT_ATTR_CMN_EXTENDED)) {
+    perror("Mac /Users attributes");
+    return 1;
+  }
+  fsid_t fs = r.fs;
+  char parent[1024];
+  if (r.len != sizeof r || root.st_dev != users.st_dev || users.st_dev != r.dev ||
+      fs.val[0] != r.dev || root.st_ino != r.parent ||
+      fsgetpath(parent, sizeof parent, &fs, r.parent) <= 0 || strcmp(parent, "/")) {
+    puts("Mac /Users parent must resolve to / on the visible file device");
+    return 1;
+  }
+  if (strcmp(backing.f_mntonname, "/System/Volumes/Data") || r.real_dev != backing.f_fsid.val[0] ||
+      memcmp(&r.real_fs, &backing.f_fsid, sizeof r.real_fs)) {
+    puts("Mac /Users real device must identify the Data volume");
+    return 1;
+  }
+  return 0;
+}
+
 int main(void) {
   const char* tmp = "/private/tmp";
   int fd = open(tmp, O_RDONLY | O_DIRECTORY);
@@ -83,6 +125,7 @@ int main(void) {
   failed |= check(tmp, -1, ATTR_CMN_FULLPATH);
   failed |= check(tmp, fd, ATTR_CMN_FULLPATH);
   close(fd);
+  failed |= check_users_parent();
   if (failed) return 1;
   puts("done");
   return 0;
