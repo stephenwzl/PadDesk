@@ -20,7 +20,25 @@ def replace(path, old, new):
     path.write_text(contents.replace(old, new))
 
 
+def check_mac_payloads(build):
+    # The generic APK also supports iOS-only builds. PadDesk needs the Mac
+    # bundle and bridges, which the generic build would otherwise skip.
+    for asset, command in (
+        ("gpu/host/bin/gpu-host", "build-gpu.sh lib host"),
+        ("gpu/bundle-mac/reims-graphics.bundle/Contents/MacOS/reims-graphics", "build-gpu.sh bundle"),
+        ("guest-installer/idroid-mac-input", "build-installer.sh"),
+        ("guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio", "build-audio.sh"),
+        ("guest-dns/idroid-dns-mac", "build-dns.sh"),
+    ):
+        if not (build / asset).is_file():
+            raise RuntimeError(f"Missing {asset}. Run scripts/{command}")
+    host = (build / "gpu/host/bin/gpu-host").read_bytes()
+    if any(flag not in host for flag in (b"--surface-spill\0", b"--present-wait-ms\0")):
+        raise RuntimeError("Rebuild the PadDesk GPU host with scripts/build-gpu.sh host")
+
+
 def prepare(stage):
+    check_mac_payloads(ROOT / "build")
     app = stage / "app"
     shutil.copytree(ROOT / "app", app)
     # Keep the kernel, display, GPU and guest bridges on this checkout's ABI.
@@ -96,7 +114,7 @@ def main():
         env = dict(os.environ)
         env.setdefault("VERSION_NAME", "PadDesk-" + subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip())
-        env.setdefault("VERSION_CODE", "28")
+        env.setdefault("VERSION_CODE", "29")
         subprocess.run(["scripts/build.sh"], cwd=stage, env=env, check=True)
         subprocess.run(["scripts/build-apk.sh"], cwd=stage, env=env, check=True)
         key = ROOT / "build/debug.keystore"

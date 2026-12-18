@@ -14,7 +14,7 @@
 
 namespace idroid::proc {
 
-// The v0.9 loader maps a new guest image in the existing Linux process.
+// The loader maps a new guest image in the existing Linux process.
 // Git waits for EOF on an error pipe to learn that exec succeeded. Without
 // an actual Linux exec, its helper keeps the write end and waits for input.
 // Run after spawn file actions so dup2 and explicit inheritance take effect.
