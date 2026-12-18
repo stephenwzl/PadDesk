@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 #include "codesign_parse.h"
 
@@ -479,34 +480,77 @@ struct PolicyContext {
   bool bypass_entitlement = false;
   const char* self_container = nullptr;
   const ExtensionTable* extensions = nullptr;
+  bool widget_renderer = false;
+  bool sandboxed = false;
 };
+
+// macOS WidgetKit stores each display archive in the extension's own container.
+// Compare normalized container roots, including the home directory. The renderer
+// needs just the archive at <store>/<kind>/<size>.chrono-timeline.
+inline bool widget_archive(std::string_view self, std::string_view target, std::string_view path) {
+  if (!self.starts_with("/Users/") ||
+      self.substr(0, self.rfind('/')) != target.substr(0, target.rfind('/'))) return false;
+  path.remove_prefix(target.size());
+  for (std::string_view prefix : {"/Data/SystemData/com.apple.chrono/timelines/",
+                                  "/Data/SystemData/com.apple.chrono/placeholders/"}) {
+    if (!path.starts_with(prefix)) continue;
+    path.remove_prefix(prefix.size());
+    const auto sep = path.find('/');
+    return sep != path.npos && sep > 0 && sep == path.rfind('/') && path.ends_with(".chrono-timeline");
+  }
+  return false;
+}
+
+// Shortcuts prepares a sandbox profile before entering it. After that the
+// cache directory and all of its contents are off limits, including to a
+// non-containerized agent. Apply this independently of app container grants.
+inline bool shortcuts_profile_cache(const char* guest_path) {
+  if (!guest_path || !strstr(guest_path, ".ShortcutsSandboxCache")) return false;
+  char norm[kMaxPathLen];
+  if (!normalize_guest_path(guest_path, norm, sizeof norm)) return false;
+  std::string_view path(norm);
+  constexpr std::string_view data = "/System/Volumes/Data";
+  if (path.starts_with(data)) path.remove_prefix(data.size());
+  constexpr std::string_view folders = "/private/var/folders/";
+  if (!path.starts_with(folders)) return false;
+  path.remove_prefix(folders.size());
+  for (int i = 0; i < 2; ++i) {
+    const auto sep = path.find('/');
+    if (sep == path.npos) return false;
+    path.remove_prefix(sep + 1);
+  }
+  if (!path.starts_with("C/")) return false;
+  path.remove_prefix(2);
+  return path.substr(0, path.find('/')).ends_with(".ShortcutsSandboxCache");
+}
 
 // Returns true when `guest_path` is a protected target (another app's Data container or
 // /private/var/{Keychains,keybags}) relative to `self_container`, writing the normalized
 // target path into `norm_out`. Returns false when the path is unrestricted (including
 // own container, AppGroups, SystemGroups, and system paths).
 inline bool target_requires_extension(const char* self_container, const char* guest_path,
-                                      char* norm_out, size_t norm_cap) {
+                                      char* norm_out, size_t norm_cap, bool widget_read = false) {
   char self_root[kMaxPathLen];
   if (!extract_app_container_root(self_container, self_root, sizeof self_root)) return false;
   if (!normalize_guest_path(guest_path, norm_out, norm_cap)) return false;
 
   char target_root[kMaxPathLen];
   if (extract_app_container_root(norm_out, target_root, sizeof target_root)) {
-    return strcmp(target_root, self_root) != 0;
+    return strcmp(target_root, self_root) != 0 &&
+           !(widget_read && widget_archive(self_root, target_root, norm_out));
   }
   return is_protected_keychain_path(norm_out);
 }
 
-// Evaluates whether a containerized non-root process should be denied access to `guest_path`.
-// Root, uncontainerized daemons/tools, and processes with container-bypass entitlements are
-// never denied here. Containerized apps may freely access their own container, AppGroups,
-// SystemGroups, and system paths, but are denied direct access to another app's Data container
-// or /private/var/{Keychains,keybags} unless covered by a consumed sandbox extension.
+// Profile-cache protection also applies to sandboxed agents without a container.
+// The separate container policy grants access to the app's own Data, AppGroups
+// and SystemGroups. Sibling Data needs a grant or the widget read rule.
 inline bool should_deny_path(const PolicyContext& ctx, const char* guest_path, bool need_write) {
+  if (ctx.sandboxed && shortcuts_profile_cache(guest_path)) return true;
   if (ctx.euid == 0 || ctx.bypass_entitlement) return false;
   char norm[kMaxSubjectLen];
-  if (!target_requires_extension(ctx.self_container, guest_path, norm, sizeof norm)) return false;
+  if (!target_requires_extension(ctx.self_container, guest_path, norm, sizeof norm,
+                                 ctx.widget_renderer && !need_write)) return false;
   if (ctx.extensions && ctx.extensions->allows(norm, need_write)) return false;
   return true;
 }

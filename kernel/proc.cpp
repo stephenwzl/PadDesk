@@ -2531,9 +2531,8 @@ int assume_identity(uint32_t uid, uint32_t gid) {
   return 0;
 }
 
-// The Sandbox policy. Profiles are not evaluated here, so nothing is ever denied; what is
-// kept is whether a process has had one applied, which programs ask about themselves
-// (sandbox_check with no operation) and some insist on.
+// Remember the applied sandbox for sandbox_check and the profile cache
+// restriction in sandbox.cpp. ikernel models individual rules, not bytecode.
 void set_sandboxed() { self().sandboxed = true; }
 
 bool sandboxed(int32_t pid) {

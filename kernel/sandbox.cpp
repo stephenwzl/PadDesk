@@ -36,6 +36,7 @@ std::mutex g_ext_mu;
 ExtensionTable g_exts;
 bool g_bypass_entitlement = false;
 bool g_container_manager_entitlement = false;
+bool g_widget_renderer = false;
 char g_exe_path[path::kMax] = {};
 
 bool fill_random_key(uint8_t out[kKeyLen]) {
@@ -91,6 +92,8 @@ bool current_self_container(char* out, size_t cap) {
 
 bool evaluate_guest_path_denied(const char* guest_path, bool need_write) {
   if (!g_shared || !g_shared->ready) return false;
+  if (d::g_macos_ssv && shortcuts_profile_cache(guest_path) &&
+      proc::sandboxed(proc::self_pid())) return true;
   const uint32_t euid = proc::cred().euid;
   if (euid == 0 || g_bypass_entitlement) return false;
   if (!is_potentially_protected_path(guest_path)) return false;
@@ -100,7 +103,8 @@ bool evaluate_guest_path_denied(const char* guest_path, bool need_write) {
   if (!current_self_container(self_container, sizeof self_container)) return false;
 
   char norm[kMaxSubjectLen];
-  if (!target_requires_extension(self_container, guest_path, norm, sizeof norm)) return false;
+  if (!target_requires_extension(self_container, guest_path, norm, sizeof norm,
+                                 g_widget_renderer && !need_write)) return false;
 
   std::lock_guard<std::mutex> lock(g_ext_mu);
   return !g_exts.allows(norm, need_write);
@@ -128,6 +132,7 @@ void on_exec(const char* canonical_exe_path) {
   }
   g_bypass_entitlement = false;
   g_container_manager_entitlement = false;
+  g_widget_renderer = false;
   g_exe_path[0] = '\0';
   if (!canonical_exe_path || !canonical_exe_path[0]) {
     proc::set_sandbox_bypass(false);
@@ -136,6 +141,12 @@ void on_exec(const char* canonical_exe_path) {
 
   snprintf(g_exe_path, sizeof g_exe_path, "%s", canonical_exe_path);
   char val[16];
+  // NotificationCenter loads a provider's WidgetKit archives directly. Only
+  // accept the private renderer entitlement on a macOS system image.
+  g_widget_renderer =
+      d::g_macos_ssv && path_within(canonical_exe_path, "/System/Library/CoreServices") &&
+      trap::entitlement(canonical_exe_path, "com.apple.chrono.widgetRenderer", val, sizeof val) &&
+      strcmp(val, "true") == 0;
   if (trap::entitlement(canonical_exe_path, "com.apple.private.security.container-manager", val,
                         sizeof val) ||
       trap::entitlement(canonical_exe_path, "com.apple.private.sandbox.container-manager", val,
@@ -175,6 +186,8 @@ CheckResult check_path_for_pid(int32_t target_pid, const char* guest_path, bool 
   }
   proc::Cred cred{};
   if (!proc::cred_of_pid(target_pid, &cred)) return CheckResult::kNoSuchProcess;
+  if (d::g_macos_ssv && shortcuts_profile_cache(guest_path) && proc::sandboxed(target_pid))
+    return CheckResult::kDeny;
   if (cred.euid == 0) return CheckResult::kAllow;
 
   char target_container[kMaxPathLen];

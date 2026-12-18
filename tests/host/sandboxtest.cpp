@@ -298,6 +298,51 @@ static void test_extension_table_and_policy() {
         exts.count() == 0 && !exts.allows(app_b, false) && !exts.release(h_one));
 }
 
+static void test_shortcuts_profile_cache() {
+  sb::PolicyContext ctx{};
+  ctx.euid = 501;
+  constexpr char root[] = "/private/var/folders/ab/user/C/com.example.ShortcutsSandboxCache";
+  constexpr char file[] = "/var/folders/ab/user/C/com.example.ShortcutsSandboxCache/profile";
+  check("can prepare profile cache before sandbox", !sb::should_deny_path(ctx, file, true));
+  ctx.sandboxed = true;
+  check("sandbox protects cache directory", sb::should_deny_path(ctx, root, false));
+  check("sandbox protects profile reads", sb::should_deny_path(ctx, file, false));
+  check("sandbox protects profile writes", sb::should_deny_path(ctx, file, true));
+  check("data volume alias protected", sb::should_deny_path(ctx,
+        "/System/Volumes/Data/private/var/folders/ab/user/C/com.example.ShortcutsSandboxCache/a", false));
+  check("other cache remains available", !sb::should_deny_path(ctx,
+        "/private/var/folders/ab/user/C/com.example.ShortcutsSandboxCache.old", false));
+  check("unrelated directory remains available", !sb::should_deny_path(ctx,
+        "/Users/test/Documents/com.example.ShortcutsSandboxCache/a", false));
+}
+
+static void test_widget_archives() {
+  sb::PolicyContext host{};
+  host.euid = 501;
+  host.self_container = "/Users/test/Library/Containers/com.apple.notificationcenterui/Data";
+  constexpr char timeline[] = "/Users/test/Library/Containers/example.calendar/Data/SystemData/"
+                              "com.apple.chrono/timelines/month/small.chrono-timeline";
+  constexpr char placeholder[] = "/Users/test/Library/Containers/example.weather/Data/SystemData/"
+                                 "com.apple.chrono/placeholders/forecast/small.chrono-timeline";
+  check("ordinary container cannot read widget timeline", sb::should_deny_path(host, timeline, false));
+  host.widget_renderer = true;
+  check("renderer reads timeline", !sb::should_deny_path(host, timeline, false));
+  check("renderer reads placeholder", !sb::should_deny_path(host, placeholder, false));
+  check("renderer cannot write timeline", sb::should_deny_path(host, timeline, true));
+  check("renderer cannot write placeholder", sb::should_deny_path(host, placeholder, true));
+  for (const char* denied : {
+           "/Users/test2/Library/Containers/example.calendar/Data/SystemData/com.apple.chrono/timelines/month/small.chrono-timeline",
+           "/Users/test/Library/Containers/example.calendar/Data/SystemData/com.apple.chrono/timelines-old/month/small.chrono-timeline",
+           "/Users/test/Library/Containers/example.calendar/Data/SystemData/com.apple.chrono/timelines/month/small.chrono-timeline.old",
+           "/Users/test/Library/Containers/example.calendar/Data/SystemData/com.apple.chrono/timelines/month/../../other/small.chrono-timeline",
+           "/Users/test/Library/Containers/example.calendar/Data/Documents/small.chrono-timeline",
+           "/private/var/mobile/Containers/Data/Application/example/Data/SystemData/com.apple.chrono/timelines/month/small.chrono-timeline",
+           "/private/var/Keychains/login.keychain-db",
+       }) {
+    check(denied, sb::should_deny_path(host, denied, false));
+  }
+}
+
 static void test_container_manager_auth() {
   const char* app_a = "/private/var/mobile/Containers/Data/Application/UUID-A";
   check("root may manage containers", sb::may_manage_containers(0, false, false, app_a, "/usr/local/bin/x"));
@@ -322,6 +367,8 @@ int main() {
   test_tokens();
   test_paths_and_containers();
   test_extension_table_and_policy();
+  test_shortcuts_profile_cache();
+  test_widget_archives();
   test_container_manager_auth();
   printf(failures ? "FAILED\n" : "done\n");
   return failures != 0;
