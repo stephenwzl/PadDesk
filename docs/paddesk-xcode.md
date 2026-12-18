@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Building a local macOS app in PadDesk
 
-Tested with PadDesk 23 on a Xiaomi Pad 9 Pro Max, macOS 27.2.1 and Xcode
+Tested with PadDesk 24 on a Xiaomi Pad 9 Pro Max, macOS 27.2.1 and Xcode
 27.0 (27A266a). The APK contains the compatibility changes. Xcode and its
 components were installed separately for this test. The first-launch check
 passed after offline installation of three component payloads and their
@@ -37,6 +37,38 @@ counter prints and flushes the value on each click. It also brings its
 window forward once if the window is still covered shortly after launch.
 The earlier **PadDesk** scheme opens a separate process with `open -n`
 after a successful build. Use **PadRun** for Xcode's Stop button.
+
+## Debug a Swift program in build 24
+
+The [PadDebug guide](paddesk-lldb.md) covers the **PadLLDB** scheme,
+Terminal commands, limits and tests. Use **PadRun** for a regular run.
+
+## Cached descriptor lifetime in build 24
+
+Android's bionic caches its trace marker descriptor across the lifetime
+of the Linux process. During a guest spawn with CLOEXEC_DEFAULT, closing
+low descriptors could free that slot. Later thread trace writes landed
+in the next file in that slot. We saw repeated pthread_create events at
+offset zero in an SDK stat cache and in both Accessibility and AppKit
+PCM files. Xcode reported an invalid stat cache and Swift reported a
+missing precompiled file signature.
+
+The Android static link wraps bionic's fortified open for its two
+tracefs paths. A successful open moves into the existing private range
+before bionic caches it. The two cached surface descriptors also use that
+range. This keeps the host trace stream intact across the simulated exec.
+The hook depends on the NDK's implementation. Recheck it on NDK updates.
+
+For a reproduction build [check-trace-fd.cpp](../tools/paddesk/check-trace-fd.cpp)
+as a static Android executable twice. Use the NDK's
+`aarch64-linux-android33-clang++ -std=c++20 -O2 -static`. For the second
+binary add `kernel/trace_fd.cpp -Wl,--wrap=__open_2`. Run each in a writable
+scratch directory in the app sandbox. With bionic thread tracing active,
+the first binary observed 46 unexpected bytes and the second observed
+zero. With tracing inactive, both wrote zero, which is inconclusive.
+In the live system the trace marker occupied slot 2000 and two successive
+builds reused the same module cache. Existing damage persists. With Xcode
+closed, move only an affected cache aside so the next build regenerates it.
 
 ## What build 23 covers
 
