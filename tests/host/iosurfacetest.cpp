@@ -103,15 +103,9 @@ uint32_t kobject_port(mig::Kobj, uint64_t) { return g_next_port; }
 namespace gpu {
 // The GPU host's alignment of linear images' rows, as the device info gives it (64: none).
 uint32_t g_rows = 64;
-int g_ram_fd = -1;
-uint64_t g_ram_size = 0;
+SurfaceFiles g_files;
 uint32_t surface_row_alignment() { return g_rows; }
-bool surface_ram(int* fd, uint64_t* size) {
-  if (g_ram_fd < 0) return false;
-  *fd = g_ram_fd;
-  *size = g_ram_size;
-  return true;
-}
+SurfaceFiles surface_files() { return g_files; }
 bool surface_gone(uint32_t) { return true; }
 void surface_lock(uint32_t, bool) {}
 }  // namespace gpu
@@ -1623,6 +1617,51 @@ int main() {
       return false;
     };
 
+    // The GPU sees contiguous offsets. Each backing file starts with its own state page.
+    {
+      constexpr uint64_t bytes = 2 * vm::kPage;
+      int fd[2] = {-1, -1};
+      bool ready = true;
+      for (int& file : fd) {
+        char name[320];
+        snprintf(name, sizeof name, "%s/surface-XXXXXX", path::g_shm_dir);
+        file = mkstemp(name);
+        if (file >= 0) unlink(name);
+        if (file < 0 || ftruncate(file, bytes)) ready = false;
+      }
+      check(ready, "two backing files for IOSurface spill");
+      if (ready) {
+        gpu::g_files = {{bytes, bytes}, fd[0], fd[1]};
+        uint32_t ids[2]{};
+        for (unsigned i = 0; i < 2; ++i) {
+          iosurface::Props p{};
+          p.width = p.height = 16;
+          p.pixel_format = 0x42475241;
+          std::vector<uint64_t> out;
+          std::vector<uint8_t> made;
+          if (iosurface::method(0, {}, "", &p, out, made) != 0 || made.size() < 0x28) {
+            check(false, "create surface with one page of pixels");
+            break;
+          }
+          uint64_t base, at, len;
+          memcpy(&base, made.data(), sizeof base);
+          memcpy(&ids[i], made.data() + 0x18, sizeof ids[i]);
+          check(iosurface::pages_for_gpu(ids[i], base, 1, &at, &len) &&
+                    at == i * bytes + vm::kPage && len == vm::kPage, "logical GPU offset");
+          *reinterpret_cast<uint8_t*>(base) = 0x40 + i;
+        }
+        for (unsigned i = 0; i < 2; ++i) {
+          uint8_t pixel;
+          check(pread(fd[i], &pixel, 1, vm::kPage) == 1 && pixel == 0x40 + i,
+                "independent pixels at the same file offset");
+          const uint64_t release[6] = {ids[i]};
+          if (ids[i]) iosurface::trap(5, release);
+        }
+        gpu::g_files = {};
+      }
+      for (int file : fd) if (file >= 0) close(file);
+    }
+
     // Blocking KV I/O on a FIFO must NOT hold g->lock: pages_for_gpu, lookup, create,
     // KV ops on another stripe, and drop_global must all complete while KV I/O is blocked.
     {
@@ -1634,8 +1673,7 @@ int main() {
       const bool ram_ready = ram_fd >= 0 && ftruncate(ram_fd, static_cast<off_t>(kRamBytes)) == 0;
       check(ram_ready, "backing file for in-ram pages_for_gpu test");
       if (ram_ready) {
-        gpu::g_ram_fd = ram_fd;
-        gpu::g_ram_size = kRamBytes;
+        gpu::g_files = {{kRamBytes, 0}, ram_fd, -1};
         iosurface::Props p{};
         p.width = p.height = 16;
         p.pixel_format = 0x42475241;
@@ -1746,8 +1784,7 @@ int main() {
           iosurface::trap(5, rel_kv);
           iosurface::trap(5, rel_ram);
         }
-        gpu::g_ram_fd = -1;
-        gpu::g_ram_size = 0;
+        gpu::g_files = {};
         close(ram_fd);
       } else if (ram_fd >= 0) {
         close(ram_fd);
