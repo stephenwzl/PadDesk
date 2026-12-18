@@ -741,14 +741,12 @@ var macCoreAgents = map[string]bool{
 
 // Cloud, Siri/AI, and hardware-only agents that consume gigabytes of RAM or
 // crash-loop in the guest even when poked on demand.
-// com.apple.chronod is deliberately absent: it is required by WidgetKit and lives in
-// macCoreAgents above.
+// WidgetKit needs chronod (core) and three on-demand agents. The Photos widget
+// gets its default configuration via linkd.registry, resolves the App Intent
+// via siriactionsd, and opens the local library via photolibraryd. The kernel
+// protects the Shortcuts profile cache after sandbox entry, which siriactionsd
+// requires before serving VoiceShortcuts.
 var macDisabledAgents = map[string]bool{
-	// On macOS 27.2.1, siriactionsd exits with status 1 during WFSandboxEnter
-	// before it can serve VoiceShortcuts. Publishing the on-demand endpoint
-	// makes launchd retry every 10 s and AppKit wait 3 s for Services on a
-	// Finder reveal. Keep this Mac-only until its sandbox is supported.
-	"com.apple.siriactionsd":                                 true,
 	"dev.idroid.macos.desktop":                               true,
 	"com.apple.Siri":                                         true,
 	"com.apple.Siri.agent":                                   true,
@@ -787,13 +785,11 @@ var macDisabledAgents = map[string]bool{
 	"com.apple.amsengagementd":                               true,
 	"com.apple.appleaccountd":                                true,
 	"com.apple.parsecd":                                      true,
-	"com.apple.linkd":                                        true,
 	"com.apple.transparencyd":                                true,
 	"com.apple.ScreenTimeAgent":                              true,
 	"com.apple.knowledge-agent":                              true,
 	"com.apple.photoanalysisd":                               true,
 	"com.apple.mediaanalysisd":                               true,
-	"com.apple.photolibraryd":                                true,
 	"com.apple.askpermissiond":                               true,
 	"com.apple.AskPermissionUI":                              true,
 	"com.apple.assistant_cdmd":                               true,
@@ -846,7 +842,7 @@ func macJobProgram(job map[string]any) string {
 	return ""
 }
 
-const macLaunchdPruneVersion = "mac-12\n"
+const macLaunchdPruneVersion = "mac-12-paddesk-widgets-2\n"
 
 // enableMacMenuBarHost enables the macOS 27 MenuBarAgent.  Its LaunchAgent carries a
 // feature-flag Disabled condition for MenuBarQFA; with the flag off launchd keeps the job
@@ -882,6 +878,17 @@ func applyMacLaunchdPruning(root string) error {
 		return err
 	}
 	if err := removeLegacyMacDesktopBackdrop(root); err != nil {
+		return err
+	}
+	// The photo library agent's container points at ~/Pictures. Seed the
+	// missing destination on new roots and upgrades, preserving existing
+	// directories, permissions and user-selected libraries.
+	guest, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer guest.Close()
+	if err := guest.Mkdir("Users/darwin/Pictures", 0o700); err != nil && !os.IsExist(err) && !os.IsNotExist(err) {
 		return err
 	}
 	stampPath := filepath.Join(root, "System/Library/xpc/.launchd.pruned")

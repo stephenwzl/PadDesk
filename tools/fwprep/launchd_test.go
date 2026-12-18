@@ -1558,6 +1558,7 @@ func TestPrepareMacOSDataUmaskAndLaunchAgents(t *testing.T) {
 		{"private/var", 0o755},
 		{"private/var/db", 0o755},
 		{"private/var/db/.AppleSetupDone", 0o644},
+		{"Users/darwin/Pictures", 0o700},
 		{"Library/Preferences/com.apple.windowserver.plist", 0o644},
 		{"private/var/db/dslocal/nodes/Default/users/darwin.plist", 0o600},
 		{"Library/Preferences/com.apple.loginwindow.plist", 0o644},
@@ -1947,7 +1948,6 @@ func checkMacLaunchdUpgrade(t *testing.T, previous string) {
 	for _, removed := range []string{
 		"/System/Library/LaunchDaemons/com.apple.PowerUIAgent.plist",
 		"/System/Library/LaunchAgents/com.apple.replayd.plist",
-		"/System/Library/LaunchAgents/com.apple.siriactionsd.plist",
 		"/System/Library/LaunchAgents/com.apple.accessibility.axassetsd.plist",
 		"/System/Library/LaunchAgents/dev.idroid.macos.desktop.plist",
 	} {
@@ -1988,7 +1988,6 @@ func checkMacLaunchdUpgrade(t *testing.T, previous string) {
 		"Library/Application Support/iDroid/wallpaper.jpg",
 		"Library/Application Support/iDroid",
 		"System/Library/LaunchAgents/com.apple.replayd.plist",
-		"System/Library/LaunchAgents/com.apple.siriactionsd.plist",
 		"Library/Apple/System/Library/LaunchDaemons/com.apple.usbmuxd.plist",
 	} {
 		if _, err := os.Stat(filepath.Join(root, removed)); !os.IsNotExist(err) {
@@ -2058,6 +2057,87 @@ func checkMacLaunchdUpgrade(t *testing.T, previous string) {
 	}
 	if string(got) != string(sentinel) {
 		t.Errorf("second jobCmd rewrote launchd.plist despite current stamp")
+	}
+}
+
+// An existing Mac root needs both the original agent files and launchd's cache
+// refreshed. Keep indexing and periodic photo jobs off the login path.
+func TestRefreshMacWidgetServices(t *testing.T) {
+	root := t.TempDir()
+	const agents = "System/Library/LaunchAgents"
+	const xpc = "System/Library/xpc"
+	for _, dir := range []string{agents, agents + ".orig", xpc, "System/Library/LaunchDaemons", "Users/darwin"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	services := map[string]string{
+		"com.apple.linkd":         "com.apple.linkd.registry",
+		"com.apple.photolibraryd": "com.apple.photos.service",
+		"com.apple.siriactionsd":  "com.apple.siri.VoiceShortcuts.xpc",
+	}
+	jobs := map[string]any{}
+	for label, service := range services {
+		job := map[string]any{
+			"Label":        label,
+			"MachServices": map[string]any{service: true},
+			"LaunchEvents": map[string]any{"com.apple.xpc.activity": map[string]any{"index": true}},
+			"KeepAlive":    true,
+		}
+		jobs["/"+agents+"/"+label+".plist"] = job
+		if err := writePlist(filepath.Join(root, agents+".orig", label+".plist"), job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cache := filepath.Join(root, xpc, "launchd.plist")
+	if err := writePlist(cache+".orig", map[string]any{"LaunchDaemons": jobs}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, xpc, ".launchd.pruned"), []byte("mac-12\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshMacLaunchd(root); err != nil {
+		t.Fatal(err)
+	}
+	pictures := filepath.Join(root, "Users/darwin/Pictures")
+	if st, err := os.Stat(pictures); err != nil || !st.IsDir() {
+		t.Errorf("missing Pictures folder on upgrade: %v", err)
+	}
+	read := func(path string) map[string]any {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Error(err)
+			return nil
+		}
+		var doc map[string]any
+		if _, err := plist.Unmarshal(b, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	active, _ := read(cache)["LaunchDaemons"].(map[string]any)
+	for label, service := range services {
+		cached, _ := active["/"+agents+"/"+label+".plist"].(map[string]any)
+		agent := read(filepath.Join(root, agents, label+".plist"))
+		for source, job := range map[string]map[string]any{"cache": cached, "agent": agent} {
+			mach, _ := job["MachServices"].(map[string]any)
+			if mach[service] != true || job["LaunchEvents"] != nil || job["KeepAlive"] != nil || job["RunAtLoad"] != nil {
+				t.Errorf("%s: expected %s on demand", source, service)
+			}
+		}
+	}
+	// A later refresh should preserve a user's custom permissions.
+	if err := os.Chmod(pictures, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyMacLaunchdPruning(root); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(pictures); err != nil || st.Mode().Perm() != 0o750 {
+		t.Errorf("Pictures permissions changed on refresh: %v", err)
 	}
 }
 
